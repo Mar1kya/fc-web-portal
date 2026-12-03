@@ -1,4 +1,4 @@
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { CreditCard, Banknote, Truck, User, ImageOff } from "lucide-react";
@@ -17,17 +17,10 @@ export type OrderWithItems = Prisma.OrderGetPayload<{
 
 type OrderDetailsProps = {
     order: OrderWithItems;
-    displayData: {
-        firstName: string;
-        lastName: string;
-        email: string;
-        phone: string;
-        address: string;
-    };
-    locale: string;
 };
 
-export default async function OrderDetails({ order, displayData, locale }: OrderDetailsProps) {
+export default async function OrderDetails({ order }: OrderDetailsProps) {
+    const locale = await getLocale()
     const t = await getTranslations("Shop.OrderPage");
     const tSummary = await getTranslations("Shop.CheckoutPage.Summary");
     const isCardPayment = order.paymentMethod === "CARD";
@@ -43,9 +36,9 @@ export default async function OrderDetails({ order, displayData, locale }: Order
                         </CardTitle>
                     </CardHeader>
                     <CardContent className="text-sm font-medium space-y-1">
-                        <p className="text-base font-bold">{displayData.firstName} {displayData.lastName}</p>
-                        <p className="text-muted-foreground">{displayData.email}</p>
-                        <p className="text-muted-foreground">{displayData.phone}</p>
+                        <p className="text-base font-bold">{order.firstName} {order.lastName}</p>
+                        <p className="text-muted-foreground">{order.email}</p>
+                        <p className="text-muted-foreground">{order.phone}</p>
                     </CardContent>
                 </Card>
                 <Card className="border-border/50 shadow-sm bg-card">
@@ -57,7 +50,7 @@ export default async function OrderDetails({ order, displayData, locale }: Order
                     </CardHeader>
                     <CardContent className="text-sm font-medium space-y-1">
                         <p className="text-base font-bold">{order.city}</p>
-                        <p className="text-muted-foreground leading-snug">{displayData.address}</p>
+                        <p className="text-muted-foreground leading-snug">{order.address}</p>
                     </CardContent>
                 </Card>
 

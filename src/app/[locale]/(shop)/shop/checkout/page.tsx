@@ -3,7 +3,7 @@ import H1 from "@/components/ui/heading";
 import { getCheckoutInitialData } from "@/actions/checkout";
 import CheckoutForm from "./_components/checkout-form";
 
-export async function generateMetadata({ params }: {params: Promise<{ locale: string }>}) {
+export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
     const { locale } = await params;
     const t = await getTranslations({ locale, namespace: "Shop.CheckoutPage.Metadata" });
 
@@ -15,7 +15,7 @@ export async function generateMetadata({ params }: {params: Promise<{ locale: st
 
 export default async function CheckoutPage() {
     const t = await getTranslations("Shop.CheckoutPage");
-        const initialData = await getCheckoutInitialData();
+    const initialData = await getCheckoutInitialData();
 
     return (
         <div className="space-y-8">

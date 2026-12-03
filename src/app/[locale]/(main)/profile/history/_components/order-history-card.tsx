@@ -1,4 +1,4 @@
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 import { Badge } from "@/components/ui/badge";
 import { cn, formatPrice } from "@/lib/utils";
 import Image from "next/image";
@@ -29,13 +29,12 @@ type OrderWithItems = Prisma.OrderGetPayload<{
 
 export default async function OrderHistoryCard({
     order,
-    locale
 }: {
     order: OrderWithItems;
-    locale: string;
 }) {
     const t = await getTranslations("ProfilePage.History");
     const tOrder = await getTranslations("Shop.OrderPage");
+    const locale = await getLocale()
 
     const totalAmount = order.orderItems.reduce(
         (acc, item) => acc + (Number(item.fixedPrice) * item.quantity),
