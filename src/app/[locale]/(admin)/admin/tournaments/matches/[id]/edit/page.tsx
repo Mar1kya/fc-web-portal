@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { EditMatchForm } from "./_components/edit-match-form"
 import { prisma } from "@/lib/prisma"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata: Metadata = {
     title: "Редагувати матч",
@@ -12,6 +13,8 @@ export const metadata: Metadata = {
 }
 
 export default async function EditMatchPage({ params }: { params: Promise<{ id: string }> }) {
+    await requireAdmin();
+
     const { id } = await params;
 
     const match = await prisma.match.findUnique({

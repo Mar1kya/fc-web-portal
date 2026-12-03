@@ -4,13 +4,16 @@ import { Archive, Plus } from "lucide-react"
 import { Suspense } from "react";
 import AdminTableSkeleton from "../_components/admin-table-skeleton";
 import NewsTableSection from "./_components/news-table-section";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Новини",
     description: "Управління публікаціями, інтерв'ю та заявами клубу."
 }
 
-export default function AdminNewsPage() {
+export default async function AdminNewsPage() {
+    await requireAdmin();
+    
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

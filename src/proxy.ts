@@ -39,7 +39,7 @@ export default auth((req) => {
 
   if (adminPages.some(route => pathname.startsWith(route))) {
     if (userRole !== "ADMIN") {
-      return redirectTo("/profile");
+      return redirectTo("/");
     }
   }
 

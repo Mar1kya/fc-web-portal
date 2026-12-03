@@ -1,6 +1,8 @@
+import { requireAdmin } from "@/lib/dal";
 import { TournamentsNav } from "./_components/tournaments-nav";
 
-export default function TournamentsLayout({ children }: { children: React.ReactNode }) {
+export default async function TournamentsLayout({ children }: { children: React.ReactNode }) {
+    await requireAdmin()
     return (
         <div className="flex flex-col gap-6">
             <div>

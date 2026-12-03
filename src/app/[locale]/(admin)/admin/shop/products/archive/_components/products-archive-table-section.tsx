@@ -1,8 +1,11 @@
 import { prisma } from "@/lib/prisma";
 import { DataTable } from "@/components/ui/data-table";
 import { archiveColumns } from "./archive-columns";
+import { requireAdmin } from "@/lib/dal";
 
 export default async function ProductsArchiveTableSection() {
+    await requireAdmin();
+
     const rawArchivedProducts = await prisma.product.findMany({
         where: {
             deletedAt: { not: null }

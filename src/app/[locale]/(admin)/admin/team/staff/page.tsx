@@ -7,6 +7,7 @@ import { TeamSwitcher } from "@/components/shared/team-switcher";
 import { Suspense } from "react";
 import AdminTableSkeleton from "../../_components/admin-table-skeleton";
 import CoachesTableSection from "./_components/coach-table-section";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Керування тренерським штабом",
@@ -14,6 +15,8 @@ export const metadata = {
 };
 
 export default async function StaffPage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
+    await requireAdmin();
+
     const { team } = await searchParams;
 
     const existingTeamsObj = await prisma.coach.findMany({

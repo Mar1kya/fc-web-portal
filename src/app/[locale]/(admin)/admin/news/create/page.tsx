@@ -1,6 +1,7 @@
 import { Metadata } from "next";
 import { prisma } from "@/lib/prisma";
 import { CreateNewsForm } from "./_components/create-news-form";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata: Metadata = {
     title: "Створення публікації",
@@ -8,6 +9,8 @@ export const metadata: Metadata = {
 };
 
 export default async function CreateNewsPage() {
+    await requireAdmin();
+
     const [players, coaches, matches] = await Promise.all([
         prisma.player.findMany({
             where: { deletedAt: null },

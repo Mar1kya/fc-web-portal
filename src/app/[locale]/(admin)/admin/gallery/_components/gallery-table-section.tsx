@@ -1,8 +1,10 @@
 import { DataTable } from "@/components/ui/data-table";
 import { prisma } from "@/lib/prisma";
 import { columns } from "./columns";
+import { requireAdmin } from "@/lib/dal";
 
 export default async function GalleryTableSection() {
+    await requireAdmin();
     const galleries = await prisma.gallery.findMany({
         where: {
             deletedAt: null,

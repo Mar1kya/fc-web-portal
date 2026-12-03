@@ -8,6 +8,7 @@ import PlayersArchivTableSection from "./_components/players-archive-table-secti
 import AdminTableSkeleton from "../../../_components/admin-table-skeleton"
 import { TeamContext } from "../../../../../../../../generated/prisma"
 import { TeamSwitcher } from "@/components/shared/team-switcher"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata: Metadata = {
     title: "Архів гравців",
@@ -15,6 +16,8 @@ export const metadata: Metadata = {
 }
 
 export default async function PlayersArchivePage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
+    await requireAdmin();
+
     const { team } = await searchParams;
 
     const existingTeamsObj = await prisma.player.findMany({

@@ -6,6 +6,7 @@ import { ArrowLeft } from "lucide-react"
 import { redirect } from "next/navigation"
 import { getTranslation } from "@/lib/utils/get-translation"
 import { EditCategoryForm } from "./_components/edit-category-form"
+import { requireAdmin } from "@/lib/dal"
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
     const { id } = await params;
@@ -22,6 +23,8 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 }
 
 export default async function EditCategoryPage({ params }: { params: Promise<{ id: string }> }) {
+    await requireAdmin();
+
     const { id } = await params;
 
     const category = await prisma.category.findUnique({

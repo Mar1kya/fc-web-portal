@@ -3,13 +3,16 @@ import { Link } from "@/i18n/navigation"
 import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { CreateCategoryForm } from "./_components/create-category-form"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata: Metadata = {
     title: "Створення категорії товарів",
     description: "Додавання нової категорії до фан-шопу."
 }
 
-export default function CreateCategoryPage() {
+export default async function CreateCategoryPage() {
+    await requireAdmin();
+    
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

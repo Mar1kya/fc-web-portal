@@ -6,6 +6,7 @@ import { ArrowLeft } from "lucide-react"
 import { redirect } from "next/navigation"
 import { getTranslation } from "@/lib/utils/get-translation"
 import { EditTournamentForm } from "./_components/edit-tournament-form"
+import { requireAdmin } from "@/lib/dal"
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
     const { id } = await params;
@@ -22,6 +23,8 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 }
 
 export default async function EditTournamentPage({ params }: { params: Promise<{ id: string }> }) {
+    await requireAdmin();
+
     const { id } = await params;
 
     const tournament = await prisma.tournament.findUnique({

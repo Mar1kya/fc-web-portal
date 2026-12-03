@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { DataTable, DataTableFilterOption } from "@/components/ui/data-table";
 import { archiveColumns } from "./archive-columns";
 import { PlayerPosition, TeamContext } from "../../../../../../../../../generated/prisma";
+import { requireAdmin } from "@/lib/dal";
 
 const archiveFilters: DataTableFilterOption[] = [
     {
@@ -17,6 +18,8 @@ const archiveFilters: DataTableFilterOption[] = [
 ];
 
 export default async function PlayersArchivTableSection({ currentTeam }: { currentTeam: TeamContext }) {
+    await requireAdmin();
+    
     const archivedPlayers = await prisma.player.findMany({
         where: {
             deletedAt: { not: null },

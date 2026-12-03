@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { DataTable } from "@/components/ui/data-table";
 import { columns } from "./columns";
+import { requireAdmin } from "@/lib/dal";
 
 const filterConfigs = [
     {
@@ -15,6 +16,8 @@ const filterConfigs = [
 ];
 
 export default async function ProductsTableSection() {
+    await requireAdmin();
+
     const rawProducts = await prisma.product.findMany({
         where: {
             deletedAt: null,

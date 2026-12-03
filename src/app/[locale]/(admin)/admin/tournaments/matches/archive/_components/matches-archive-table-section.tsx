@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { DataTable } from "@/components/ui/data-table";
 import { archiveColumns } from "./archive-columns";
 import { TeamContext } from "../../../../../../../../../generated/prisma";
+import { requireAdmin } from "@/lib/dal";
 
 type MatchesArchiveTableSectionProps = {
     currentTeam: TeamContext;
@@ -9,6 +10,8 @@ type MatchesArchiveTableSectionProps = {
 };
 
 export default async function MatchesArchiveTableSection({ currentTeam, seasonId }: MatchesArchiveTableSectionProps) {
+    await requireAdmin();
+
     const archivedMatches = await prisma.match.findMany({
         where: {
             deletedAt: { not: null },

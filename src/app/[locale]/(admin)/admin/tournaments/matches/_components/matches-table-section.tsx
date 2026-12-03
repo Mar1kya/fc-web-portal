@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { DataTable } from "@/components/ui/data-table";
 import { columns } from "./columns";
 import { TeamContext } from "../../../../../../../../generated/prisma";
+import { requireAdmin } from "@/lib/dal";
 
 const filterConfigs = [
     {
@@ -30,6 +31,8 @@ type MatchesTableSectionProps = {
 };
 
 export default async function MatchesTableSection({ currentTeam, seasonId }: MatchesTableSectionProps) {
+    await requireAdmin();
+
     const matches = await prisma.match.findMany({
         where: {
             deletedAt: null,

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { prisma } from "@/lib/prisma"
 import { CreateGalleryForm } from "./_components/create-gallery-form"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata: Metadata = {
     title: "Створити галерею",
@@ -11,6 +12,8 @@ export const metadata: Metadata = {
 }
 
 export default async function CreateGalleryPage() {
+    await requireAdmin();
+
     const matchesData = await prisma.match.findMany({
         where: {
             deletedAt: null,

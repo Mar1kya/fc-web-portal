@@ -4,13 +4,16 @@ import { Button } from "@/components/ui/button";
 import { Archive } from "lucide-react";
 import AdminTableSkeleton from "../../_components/admin-table-skeleton";
 import OrdersTableSection from "./_components/orders-table-section";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Замовлення",
     description: "Управління замовленнями інтернет-магазину",
 };
 
-export default function OrdersPage() {
+export default async function OrdersPage() {
+    await requireAdmin();
+
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

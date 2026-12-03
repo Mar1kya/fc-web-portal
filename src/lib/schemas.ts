@@ -324,3 +324,12 @@ export const apparelTypeSchema = z.object({
   name_uk: z.string().min(1, "Введіть назву українською"),
   name_en: z.string().min(1, "Введіть назву англійською"),
 });
+
+export const linesSchema = z
+  .array(
+    z.object({
+      productId: z.string().min(1).max(64),
+      variantId: z.string().min(1).max(64).nullable(),
+    }),
+  )
+  .max(50);

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { TeamContext, PlayerPosition } from "../../../../../../../../generated/prisma";
 import { DataTable, DataTableFilterOption } from "@/components/ui/data-table";
 import { columns } from "./columns";
+import { requireAdmin } from "@/lib/dal";
 
 const playerFilters: DataTableFilterOption[] = [
     {
@@ -17,6 +18,8 @@ const playerFilters: DataTableFilterOption[] = [
 ];
 
 export default async function PlayersTableSection({ currentTeam }: { currentTeam: TeamContext }) {
+    await requireAdmin();
+
     const players = await prisma.player.findMany({
         where: {
             deletedAt: null,

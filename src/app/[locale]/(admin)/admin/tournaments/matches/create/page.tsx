@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { CreateManualMatchForm } from "./_components/create-manual-match-form"
 import { prisma } from "@/lib/prisma"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata: Metadata = {
     title: "Додати матч вручну",
@@ -11,6 +12,8 @@ export const metadata: Metadata = {
 }
 
 export default async function CreateManualMatchPage() {
+    await requireAdmin();
+
     const [seasonsData, tournamentsData, opponentsData, opponentMatches] = await Promise.all([
         prisma.season.findMany({
             where: { deletedAt: null },

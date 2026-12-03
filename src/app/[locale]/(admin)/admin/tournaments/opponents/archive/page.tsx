@@ -7,6 +7,7 @@ import OpponentsArchiveTableSection from "./_components/opponents-archive-table-
 import { prisma } from "@/lib/prisma";
 import { TeamContext } from "../../../../../../../../generated/prisma";
 import { TeamSwitcher } from "@/components/shared/team-switcher";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Архів суперників",
@@ -14,6 +15,8 @@ export const metadata = {
 };
 
 export default async function OpponentsArchivePage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
+    await requireAdmin();
+
     const { team } = await searchParams;
 
     const existingTeamsObj = await prisma.match.findMany({

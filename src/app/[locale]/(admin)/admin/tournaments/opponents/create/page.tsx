@@ -2,13 +2,16 @@ import { Link } from "@/i18n/navigation"
 import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { CreateOpponentForm } from "./_components/create-opponent-form"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata = {
     title: "Додати суперника",
     description: "Створення нової команди-суперника."
 }
 
-export default function CreateOpponentPage() {
+export default async function CreateOpponentPage() {
+    await requireAdmin();
+
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

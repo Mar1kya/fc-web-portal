@@ -9,12 +9,15 @@ import { prisma } from "@/lib/prisma";
 import { formatPrice } from "@/lib/utils";
 import { OrderStatusForm } from "./_components/order-status-form";
 import { formatOrderDateTime } from "@/lib/utils/format-date";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Деталі замовлення",
 };
 
 export default async function AdminOrderPage({ params }: { params: Promise<{ id: string }> }) {
+    await requireAdmin();
+
     const { id } = await params;
 
     const order = await prisma.order.findUnique({
