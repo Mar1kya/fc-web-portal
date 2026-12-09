@@ -95,13 +95,26 @@ export async function register(
       };
     }
     const hashedPassword = await bcrypt.hash(password, 10);
-    await prisma.user.create({
+    const createdUser = await prisma.user.create({
       data: {
         name,
         email,
         password: hashedPassword,
       },
+      select: { id: true, email: true },
     });
+
+    if (createdUser.email) {
+      await prisma.order.updateMany({
+        where: {
+          email: createdUser.email,
+          userId: null,
+        },
+        data: {
+          userId: createdUser.id,
+        },
+      });
+    }
   } catch {
     return {
       message: t("defaultError"),

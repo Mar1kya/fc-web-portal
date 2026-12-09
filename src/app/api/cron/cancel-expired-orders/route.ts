@@ -1,24 +1,47 @@
+import { systemCancelExpiredOrder } from "@/lib/orders/system-cancel";
 import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { LOCALES } from "@/lib/constants";
+import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
 
 export async function GET(request: Request) {
-    const authHeader = request.headers.get("authorization");
-    if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const secret = process.env.CRON_SECRET;
+  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const candidates = await prisma.order.findMany({
+    where: {
+      status: "PENDING",
+      isPaid: false,
+      paymentMethod: "CARD",
+      stockRestored: false,
+      createdAt: { lt: new Date(Date.now() - 35 * 60 * 1000) },
+    },
+    select: { id: true },
+    take: 100,
+  });
+
+  const cancelledIds: string[] = [];
+  for (const { id } of candidates) {
+    if (await systemCancelExpiredOrder(id, 5 * 60 * 1000)) {
+      cancelledIds.push(id);
     }
+  }
 
-    const timeLimitMs = 30 * 60 * 1000;
-    const cutoff = new Date(Date.now() - timeLimitMs);
+  if (cancelledIds.length > 0) {
+    revalidatePath("/admin");
+    revalidatePath("/admin/shop/orders");
+    revalidateTag(SHOP_ANALYTICS_CACHE_TAG, "max");
+    for (const id of cancelledIds) {
+      revalidatePath(`/admin/shop/orders/${id}`);
+      LOCALES.forEach((locale) => {
+        revalidatePath(`/${locale}/shop/order/${id}`);
+        revalidatePath(`/${locale}/profile/history`);
+      });
+    }
+  }
 
-    const result = await prisma.order.updateMany({
-        where: {
-            isPaid: false,
-            paymentMethod: "CARD",
-            status: { notIn: ["CANCELLED"] },
-            createdAt: { lt: cutoff },
-        },
-        data: { status: "CANCELLED" },
-    });
-
-    return NextResponse.json({ cancelledCount: result.count });
+  return NextResponse.json({ cancelledCount: cancelledIds.length });
 }

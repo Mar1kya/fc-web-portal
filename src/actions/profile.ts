@@ -64,7 +64,7 @@ export async function updateProfile(
 
   try {
     const existingUser = await prisma.user.findUnique({
-      where: { email: session.user.email },
+      where: { email: session.user.email, deletedAt: null },
     });
 
     if (!existingUser) {

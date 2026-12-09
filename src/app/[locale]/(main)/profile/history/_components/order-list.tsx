@@ -5,7 +5,7 @@ import { PAGINATION } from "@/lib/constants";
 import { Prisma } from "../../../../../../../generated/prisma";
 import AppPagination from "@/components/layout/app-pagination";
 import { ExpireOrdersTrigger } from "@/components/expire-orders-trigger";
-import { getCurrentUser, requireUser } from "@/lib/dal";
+import { requireUser } from "@/lib/dal";
 
 export default async function OrderList({ searchParams }: {
     searchParams: { [key: string]: string | string[] | undefined }
@@ -62,7 +62,7 @@ export default async function OrderList({ searchParams }: {
     if (orders.length === 0) {
         return (
             <>
-                <ExpireOrdersTrigger userId={user.id} />
+                <ExpireOrdersTrigger />
                 <div className="text-center py-12 text-muted-foreground bg-muted/10 rounded-xl border border-dashed">
                     {t("empty")}
                 </div>
@@ -72,7 +72,7 @@ export default async function OrderList({ searchParams }: {
 
     return (
         <>
-            <ExpireOrdersTrigger userId={user.id} />
+            <ExpireOrdersTrigger />
             <div className="flex flex-col gap-4">
                 {orders.map((order) => (
                     <OrderHistoryCard key={order.id} order={order} />

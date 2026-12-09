@@ -42,18 +42,22 @@
   },
   "LoginPage": {
     "title": "Welcome back",
-    "description": "Login with your Google account",
-    "google-button": "Login with Google",
+    "description": "Sign in with your Google account",
+    "google-button": "Sign in with Google",
     "field-separator": "Or continue with",
     "email": "Email",
     "password": "Password",
-    "login-button": "Login",
-    "login-loading": "Login...",
+    "login-button": "Sign in",
+    "login-loading": "Signing in...",
     "not-account": "Don't have an account?",
     "sign-up": "Sign up",
+    "oauth-errors": {
+      "OAuthAccountNotLinked": "An account with this email is already registered with a password. Please sign in using your email and password.",
+      "default": "Could not sign in with Google. Please try again."
+    },
     "Metadata": {
       "title": "Sign In",
-      "description": "Log in to your account to view your orders and shop for club merchandise."
+      "description": "Sign in to your account to view your orders and purchase club merchandise."
     }
   },
   "RegisterPage": {

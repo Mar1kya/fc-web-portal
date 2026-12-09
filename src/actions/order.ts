@@ -9,6 +9,7 @@ import { LOCALES } from "@/lib/constants";
 import { getTranslations } from "next-intl/server";
 import { verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
+import { getAdmin } from "@/lib/dal";
 function revalidatePublicOrderPaths(orderId: string) {
   LOCALES.forEach((locale) => {
     revalidatePath(`/${locale}/shop/order/${orderId}`);
@@ -18,7 +19,7 @@ function revalidatePublicOrderPaths(orderId: string) {
 
 function revalidateAdminOrderPaths(orderId?: string) {
   revalidatePath("/admin");
-  updateTag(SHOP_ANALYTICS_CACHE_TAG)
+  updateTag(SHOP_ANALYTICS_CACHE_TAG);
   revalidatePath("/admin/shop/orders");
   if (orderId) {
     revalidatePath(`/admin/shop/orders/${orderId}`);
@@ -59,12 +60,27 @@ const allowedTransitions: Record<ManualOrderStatus, ManualOrderStatus[]> = {
 };
 
 export async function softDeleteOrder(id: string) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
-    return { success: false, message: "Немає прав" };
-  }
+  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
 
   try {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      select: { status: true },
+    });
+    if (!order) {
+      return { success: false, message: "Замовлення не знайдено" };
+    }
+    if (
+      order.status === "PENDING" ||
+      order.status === "CANCELLED_REFUND_PENDING"
+    ) {
+      return {
+        success: false,
+        message:
+          "Неможливо приховати активне замовлення або замовлення в очікуванні повернення коштів",
+      };
+    }
+
     await prisma.order.update({
       where: { id },
       data: { deletedAt: new Date() },
@@ -77,10 +93,7 @@ export async function softDeleteOrder(id: string) {
 }
 
 export async function restoreOrder(id: string) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
-    return { success: false, message: "Немає прав" };
-  }
+  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
 
   try {
     await prisma.order.update({
@@ -95,10 +108,7 @@ export async function restoreOrder(id: string) {
 }
 
 export async function updateOrderStatus(id: string, status: ManualOrderStatus) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
-    return { success: false, message: "Немає прав" };
-  }
+  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
 
   try {
     const order = await prisma.order.findUnique({ where: { id } });
@@ -133,10 +143,7 @@ export async function updateOrderStatus(id: string, status: ManualOrderStatus) {
 }
 
 export async function updateOrderIsPaid(id: string, isPaid: boolean) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
-    return { success: false, message: "Немає прав" };
-  }
+  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
 
   try {
     const order = await prisma.order.findUnique({ where: { id } });
@@ -176,10 +183,7 @@ export async function updateOrderIsPaid(id: string, isPaid: boolean) {
 }
 
 export async function markRefundCompleted(id: string) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
-    return { success: false, message: "Немає прав" };
-  }
+  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
 
   try {
     const order = await prisma.order.findUnique({ where: { id } });
@@ -209,10 +213,7 @@ export async function markRefundCompleted(id: string) {
 }
 
 export async function markStockRestored(id: string) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
-    return { success: false, message: "Немає прав" };
-  }
+  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
 
   try {
     const order = await prisma.order.findUnique({
@@ -238,23 +239,40 @@ export async function markStockRestored(id: string) {
       };
     }
 
-    await prisma.$transaction(
+    const done = await prisma.$transaction(
       async (tx) => {
-        for (const item of order.orderItems) {
-          if (item.variantId) {
+        const claim = await tx.order.updateMany({
+          where: {
+            id,
+            stockRestored: false,
+            status: { in: CANCELLED_STATUSES },
+          },
+          data: { stockRestored: true },
+        });
+        if (claim.count === 0) return false;
+
+        const items = await tx.orderItem.findMany({
+          where: { orderId: id },
+          select: { variantId: true, quantity: true },
+        });
+        for (const i of items) {
+          if (i.variantId) {
             await tx.productVariant.update({
-              where: { id: item.variantId },
-              data: { stock: { increment: item.quantity } },
+              where: { id: i.variantId },
+              data: { stock: { increment: i.quantity } },
             });
           }
         }
-        await tx.order.update({
-          where: { id },
-          data: { stockRestored: true },
-        });
+        return true;
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
+
+    if (!done)
+      return {
+        success: false,
+        message: "Товар вже повернено або замовлення не скасоване",
+      };
 
     revalidateOrderPaths(id);
     return { success: true, message: "Товар повернено на склад" };
@@ -269,6 +287,7 @@ async function restoreStockAndCancel(
   cancelledBy: "USER" | "ADMIN" | "SYSTEM" | "GUEST",
   refunded: boolean,
   restoreStock: boolean,
+  paymentOverride?: { isPaid?: boolean; stripePaymentIntentId?: string | null },
 ) {
   await prisma.$transaction(
     async (tx) => {
@@ -279,7 +298,9 @@ async function restoreStockAndCancel(
 
       if (!order) return;
 
-      if (restoreStock) {
+      const shouldIncrementStock = restoreStock && !order.stockRestored;
+
+      if (shouldIncrementStock) {
         for (const item of order.orderItems) {
           if (item.variantId) {
             await tx.productVariant.update({
@@ -296,7 +317,13 @@ async function restoreStockAndCancel(
           status,
           cancelledBy,
           cancelledAt: new Date(),
-          stockRestored: restoreStock,
+          stockRestored: order.stockRestored || restoreStock,
+          ...(paymentOverride?.isPaid !== undefined
+            ? { isPaid: paymentOverride.isPaid }
+            : {}),
+          ...(paymentOverride?.stripePaymentIntentId
+            ? { stripePaymentIntentId: paymentOverride.stripePaymentIntentId }
+            : {}),
           ...(refunded ? { refundedAt: new Date(), isPaid: false } : {}),
         },
       });
@@ -305,7 +332,7 @@ async function restoreStockAndCancel(
   );
 }
 
-export async function cancelOrder(
+async function cancelOrder(
   orderId: string,
   actor: CancelActor,
   guestToken?: string,
@@ -314,17 +341,19 @@ export async function cancelOrder(
   const session = await auth();
 
   if (actor === "ADMIN") {
-    if (!session?.user?.email || session.user.role !== "ADMIN") {
+    if (!(await getAdmin())) {
       return { success: false, message: "Немає прав" };
     }
   } else if (actor === "GUEST") {
     if (!verifyGuestOrderToken(orderId, guestToken)) {
       return { success: false, message: t("Cancel.unauthorized") };
     }
-  } else {
+  } else if (actor === "USER") {
     if (!session?.user?.id) {
       return { success: false, message: t("Cancel.unauthorized") };
     }
+  } else {
+    return { success: false, message: t("Cancel.unauthorized") };
   }
 
   const order = await prisma.order.findUnique({ where: { id: orderId } });
@@ -359,7 +388,7 @@ export async function cancelOrder(
       id: orderId,
       status: { notIn: ["CANCELLED", "CANCELLED_REFUND_PENDING"] },
     },
-    data: { status: "CANCELLED_REFUND_PENDING" }, 
+    data: { status: "CANCELLED_REFUND_PENDING" },
   });
 
   if (claim.count === 0) {
@@ -372,19 +401,52 @@ export async function cancelOrder(
     revalidateAdminOrderPaths(orderId);
   };
 
-  if (!order.isPaid) {
-    await restoreStockAndCancel(orderId, "CANCELLED", actor, false, restoreStock);
-    paths();
-    return { success: true, message: t("Cancel.success") };
+  let effectivelyPaid = order.isPaid;
+  let paymentIntentId = order.stripePaymentIntentId;
+
+  if (!effectivelyPaid) {
+    if (order.stripeSessionId) {
+      try {
+        await stripe.checkout.sessions.expire(order.stripeSessionId);
+      } catch {
+        try {
+          const stripeSession = await stripe.checkout.sessions.retrieve(
+            order.stripeSessionId,
+          );
+          if (stripeSession.payment_status === "paid") {
+            effectivelyPaid = true;
+            paymentIntentId =
+              typeof stripeSession.payment_intent === "string"
+                ? stripeSession.payment_intent
+                : (stripeSession.payment_intent?.id ?? paymentIntentId);
+          }
+        } catch (retrieveErr) {
+          console.error("Stripe retrieve during cancel failed:", retrieveErr);
+        }
+      }
+    }
+
+    if (!effectivelyPaid) {
+      await restoreStockAndCancel(
+        orderId,
+        "CANCELLED",
+        actor,
+        false,
+        restoreStock,
+      );
+      paths();
+      return { success: true, message: t("Cancel.success") };
+    }
   }
 
-  if (order.paymentMethod !== "CARD" || !order.stripePaymentIntentId) {
+  if (order.paymentMethod !== "CARD" || !paymentIntentId) {
     await restoreStockAndCancel(
       orderId,
       "CANCELLED_REFUND_PENDING",
       actor,
       false,
       restoreStock,
+      { isPaid: true, stripePaymentIntentId: paymentIntentId },
     );
     paths();
     return { success: true, message: t("Cancel.successRefundPending") };
@@ -392,10 +454,17 @@ export async function cancelOrder(
 
   try {
     await stripe.refunds.create({
-      payment_intent: order.stripePaymentIntentId,
+      payment_intent: paymentIntentId,
     });
 
-    await restoreStockAndCancel(orderId, "CANCELLED", actor, true, restoreStock);
+    await restoreStockAndCancel(
+      orderId,
+      "CANCELLED",
+      actor,
+      true,
+      restoreStock,
+      { stripePaymentIntentId: paymentIntentId },
+    );
     paths();
     return { success: true, message: t("Cancel.successRefunded") };
   } catch (error) {
@@ -407,10 +476,17 @@ export async function cancelOrder(
       actor,
       false,
       restoreStock,
+      { isPaid: true, stripePaymentIntentId: paymentIntentId },
     );
     paths();
     return { success: true, message: t("Cancel.successRefundPending") };
   }
+}
+
+export async function cancelOrderByAdmin(
+  orderId: string,
+): Promise<CancelOrderState> {
+  return cancelOrder(orderId, "ADMIN");
 }
 
 export async function cancelOrderByUser(
@@ -418,43 +494,6 @@ export async function cancelOrderByUser(
 ): Promise<CancelOrderState> {
   return cancelOrder(orderId, "USER");
 }
-
-export async function systemCancelExpiredOrder(orderId: string) {
-  await prisma.$transaction(
-    async (tx) => {
-      const order = await tx.order.findUnique({
-        where: { id: orderId },
-        include: { orderItems: true },
-      });
-
-      if (!order) return;
-      if (order.status === "CANCELLED" || order.isPaid) return;
-
-      for (const item of order.orderItems) {
-        if (item.variantId) {
-          await tx.productVariant.update({
-            where: { id: item.variantId },
-            data: { stock: { increment: item.quantity } },
-          });
-        }
-      }
-
-      await tx.order.update({
-        where: { id: orderId },
-        data: {
-          status: "CANCELLED",
-          stockRestored: true,
-          cancelledBy: "SYSTEM",
-          cancelledAt: new Date(),
-        },
-      });
-    },
-    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-  );
-
-  revalidateOrderPaths(orderId);
-}
-
 
 export async function cancelOrderByGuestToken(
   orderId: string,

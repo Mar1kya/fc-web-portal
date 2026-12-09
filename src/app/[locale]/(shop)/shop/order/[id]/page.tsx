@@ -5,7 +5,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import { Badge } from "@/components/ui/badge";
 import { Clock, ShoppingBag } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { maskName, maskEmail, maskPhone, maskAddress } from "@/lib/utils/mask-data";
+import { maskEmail } from "@/lib/utils/mask-data";
 import { verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
 import ClearCartTrigger from "./_components/clear-cart-trigger";
 import OrderGuestBanner from "./_components/order-guest-banner";
@@ -78,15 +78,12 @@ export default async function OrderPage({
         }
     }
 
-    const canViewFullDetails = isOwner || isGuestOwner;
-    const safeAddress = order.address || "";
-
     const showPendingNotice = isCardPayment && !order.isPaid && !NON_RETRYABLE.includes(currentStatus);
 
     const payment = getPaymentBadgeConfig(
         order.isPaid,
-        order.status,
-        order.paymentMethod as "CARD" | "COD",
+        currentStatus,
+        order.paymentMethod,
         order.refundedAt,
     );
 
@@ -139,7 +136,11 @@ export default async function OrderPage({
                     </div>
                     {showRetryButton && (
                         <div className="w-full md:w-auto">
-                            <RetryPaymentButton orderId={order.id} expiresAt={expiresAt} />
+                            <RetryPaymentButton
+                                orderId={order.id}
+                                expiresAt={expiresAt}
+                                token={isGuestOwner ? token : undefined}
+                            />
                         </div>
                     )}
                     {canCancel && (

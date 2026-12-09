@@ -47,7 +47,7 @@ export async function POST(req: Request) {
         ? session.payment_intent
         : session.payment_intent?.id;
 
-    if (orderId) {
+    if (orderId && session.payment_status === "paid") {
       try {
         await prisma.$transaction(
           async (tx) => {
@@ -55,28 +55,105 @@ export async function POST(req: Request) {
               where: { id: orderId },
               include: { orderItems: true },
             });
-            if (!order) return;
 
-            if (order.refundedAt) return;
+            if (!order || order.isPaid || order.refundedAt) return;
 
-            const wasCancelledBySystem = order.status === "CANCELLED";
+            if (order.status === "CANCELLED_REFUND_PENDING") {
+              await tx.order.update({
+                where: { id: orderId },
+                data: {
+                  isPaid: true,
+                  deletedAt: null,
+                  stripePaymentIntentId:
+                    paymentIntentId ?? order.stripePaymentIntentId,
+                },
+              });
+              return;
+            }
 
-            if (wasCancelledBySystem) {
+            if (order.status === "CANCELLED") {
+              const canReserve =
+                !order.deletedAt &&
+                order.cancelledBy === "SYSTEM" &&
+                order.stockRestored;
+
+              const requiredByVariant = new Map<string, number>();
+              let hasMissingVariant = false;
+
               for (const item of order.orderItems) {
-                if (item.variantId) {
-                  await tx.productVariant.update({
-                    where: { id: item.variantId },
-                    data: { stock: { decrement: item.quantity } },
-                  });
+                if (!item.variantId) {
+                  hasMissingVariant = true;
+                  break;
                 }
+                requiredByVariant.set(
+                  item.variantId,
+                  (requiredByVariant.get(item.variantId) ?? 0) + item.quantity,
+                );
               }
+
+              const variantIds = Array.from(requiredByVariant.keys());
+              const variants =
+                canReserve && !hasMissingVariant && variantIds.length > 0
+                  ? await tx.productVariant.findMany({
+                      where: { id: { in: variantIds } },
+                      select: { id: true, stock: true },
+                    })
+                  : [];
+
+              const stockByVariant = new Map(
+                variants.map((v) => [v.id, v.stock]),
+              );
+
+              const enough =
+                canReserve &&
+                !hasMissingVariant &&
+                variantIds.every(
+                  (id) =>
+                    (stockByVariant.get(id) ?? -1) >=
+                    requiredByVariant.get(id)!,
+                );
+
+              if (!enough) {
+                await tx.order.update({
+                  where: { id: orderId },
+                  data: {
+                    isPaid: true,
+                    status: "CANCELLED_REFUND_PENDING",
+                    deletedAt: null,
+                    stripePaymentIntentId:
+                      paymentIntentId ?? order.stripePaymentIntentId,
+                  },
+                });
+                return;
+              }
+
+              for (const [variantId, quantity] of requiredByVariant) {
+                await tx.productVariant.update({
+                  where: { id: variantId },
+                  data: { stock: { decrement: quantity } },
+                });
+              }
+
+              await tx.order.update({
+                where: { id: orderId },
+                data: {
+                  isPaid: true,
+                  status: "PENDING",
+                  stockRestored: false,
+                  cancelledBy: null,
+                  cancelledAt: null,
+                  stripePaymentIntentId:
+                    paymentIntentId ?? order.stripePaymentIntentId,
+                },
+              });
+              return;
             }
 
             await tx.order.update({
               where: { id: orderId },
               data: {
                 isPaid: true,
-                status: wasCancelledBySystem ? "PENDING" : order.status,
+                deletedAt: null,
                 stripePaymentIntentId:
                   paymentIntentId ?? order.stripePaymentIntentId,
               },
@@ -85,7 +162,8 @@ export async function POST(req: Request) {
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
         revalidateOrderPaths(orderId);
-      } catch {
+      } catch (error) {
+        console.error("Stripe webhook DB error (completed):", error);
         return new NextResponse("Database Error", { status: 500 });
       }
     }
@@ -102,7 +180,13 @@ export async function POST(req: Request) {
               include: { orderItems: true },
             });
 
-            if (!order || order.status === "CANCELLED" || order.isPaid) {
+            if (
+              !order ||
+              order.isPaid ||
+              order.stockRestored ||
+              order.status !== "PENDING" ||
+              (order.stripeSessionId && order.stripeSessionId !== session.id)
+            ) {
               return;
             }
 
@@ -127,7 +211,8 @@ export async function POST(req: Request) {
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
-      } catch {
+      } catch (error) {
+        console.error("Stripe webhook DB error (expired):", error);
         return new NextResponse("Database Error", { status: 500 });
       }
       revalidateOrderPaths(orderId);

@@ -1,0 +1,65 @@
+import "server-only";
+import { prisma } from "@/lib/prisma";
+import { stripe } from "@/lib/stripe";
+import { Prisma } from "../../../generated/prisma";
+
+export const PAYMENT_WINDOW_MS = 30 * 60 * 1000;
+
+export async function systemCancelExpiredOrder(orderId: string, graceMs = 0) {
+  const cutoff = new Date(Date.now() - PAYMENT_WINDOW_MS - graceMs);
+
+  const result = await prisma.$transaction(
+    async (tx) => {
+      const claim = await tx.order.updateMany({
+        where: {
+          id: orderId,
+          status: "PENDING",
+          isPaid: false,
+          paymentMethod: "CARD",
+          stockRestored: false,
+          createdAt: { lt: cutoff },
+        },
+        data: {
+          status: "CANCELLED",
+          stockRestored: true,
+          cancelledBy: "SYSTEM",
+          cancelledAt: new Date(),
+        },
+      });
+      if (claim.count === 0) {
+        return { cancelled: false, stripeSessionId: null as string | null };
+      }
+
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        select: {
+          stripeSessionId: true,
+          orderItems: { select: { variantId: true, quantity: true } },
+        },
+      });
+
+      for (const i of order?.orderItems ?? []) {
+        if (i.variantId) {
+          await tx.productVariant.update({
+            where: { id: i.variantId },
+            data: { stock: { increment: i.quantity } },
+          });
+        }
+      }
+
+      return {
+        cancelled: true,
+        stripeSessionId: order?.stripeSessionId ?? null,
+      };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+  );
+
+  if (result.cancelled && result.stripeSessionId) {
+    try {
+      await stripe.checkout.sessions.expire(result.stripeSessionId);
+    } catch {}
+  }
+
+  return result.cancelled;
+}

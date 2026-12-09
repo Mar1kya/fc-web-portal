@@ -158,13 +158,20 @@ export function getPaymentBadgeConfig(
   paymentMethod: "CARD" | "COD",
   refundedAt: Date | null,
 ): { labelKey: string; className: string } {
-  if (status === OrderStatusEnum.CANCELLED && refundedAt) {
+  const isCancelled =
+    status === OrderStatusEnum.CANCELLED ||
+    status === OrderStatusEnum.CANCELLED_REFUND_PENDING;
+
+  if (isCancelled && refundedAt) {
     return {
       labelKey: "refunded",
       className: "bg-orange-500/10 text-orange-500 border-none",
     };
   }
-  if (status === OrderStatusEnum.CANCELLED && isPaid && !refundedAt) {
+  if (
+    status === OrderStatusEnum.CANCELLED_REFUND_PENDING ||
+    (status === OrderStatusEnum.CANCELLED && isPaid && !refundedAt)
+  ) {
     return {
       labelKey: "refundPending",
       className: "bg-amber-500/10 text-amber-500 border-none",
@@ -176,7 +183,7 @@ export function getPaymentBadgeConfig(
       className: "bg-emerald-600 hover:bg-emerald-600 text-white border-none",
     };
   }
-  if (status === OrderStatusEnum.CANCELLED) {
+  if (isCancelled) {
     return {
       labelKey: "statuses.CANCELLED",
       className: "bg-destructive/10 text-destructive border-none",

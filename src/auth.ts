@@ -18,20 +18,20 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     Google({
       clientId: process.env.AUTH_GOOGLE_ID,
       clientSecret: process.env.AUTH_GOOGLE_SECRET,
-      allowDangerousEmailAccountLinking: true,
     }),
     Credentials({
       async authorize(credentials) {
         const parsedCredentials = SignInSchema.safeParse(credentials);
 
         if (parsedCredentials.success) {
-          const { email, password } = parsedCredentials.data;
+          const email = parsedCredentials.data.email.toLowerCase().trim();
+          const { password } = parsedCredentials.data;
 
           const user = await prisma.user.findUnique({
             where: { email },
           });
 
-          if (!user || !user.password) return null;
+          if (!user || !user.password || user.deletedAt) return null;
 
           const passwordsMatch = await bcrypt.compare(password, user.password);
 

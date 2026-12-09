@@ -69,7 +69,7 @@ export default async function OrdersTableSection() {
 
     return (
         <>
-            <ExpireOrdersTrigger />
+            <ExpireOrdersTrigger scope="all" />
             <DataTable
                 columns={columns}
                 data={orders}

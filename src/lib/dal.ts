@@ -10,30 +10,36 @@ export const getCurrentUser = cache(async () => {
   return session?.user?.id ? session.user : null;
 });
 
+export const getVerifiedAdmin = cache(async () => {
+  const sessionUser = await getCurrentUser();
+  if (!sessionUser?.id) return null;
+
+  const dbUser = await prisma.user.findUnique({
+    where: { id: sessionUser.id },
+    select: { id: true, role: true, deletedAt: true },
+  });
+
+  if (!dbUser || dbUser.deletedAt || dbUser.role !== "ADMIN") {
+    return null;
+  }
+
+  return { id: dbUser.id, role: dbUser.role };
+});
+
 export async function getAdmin() {
   return getVerifiedAdmin();
 }
 
 export async function requireUser() {
   const user = await getCurrentUser();
-  if (!user) redirect({ href: "/login", locale: await getLocale() });
-  return user!;
+  if (!user) return redirect({ href: "/login", locale: await getLocale() });
+  return user;
 }
 
-export const getVerifiedAdmin = cache(async () => {
-  const session = await auth();
-  if (!session?.user?.id) return null;
-
-  const dbUser = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { id: true, role: true },
-  });
-
-  return dbUser?.role === "ADMIN" ? dbUser : null;
-});
-
 export async function requireAdmin() {
+  await requireUser();
+
   const admin = await getVerifiedAdmin();
-  if (!admin) redirect({ href: "/", locale: await getLocale() });
-  return admin!;
+  if (!admin) return redirect({ href: "/", locale: await getLocale() });
+  return admin;
 }

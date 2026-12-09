@@ -152,7 +152,7 @@ export async function processCheckout(
             throw new Error(`MissingVariantId:${item.productId}`);
           }
 
-          if (!item.quantity || item.quantity < 1) {
+          if (!Number.isInteger(item.quantity) || item.quantity < 1) {
             throw new Error(`InvalidQuantity:${item.productId}`);
           }
 
@@ -209,11 +209,12 @@ export async function processCheckout(
             userId: session?.user?.id || null,
             status: "PENDING",
             isPaid: false,
+            stockRestored: false,
             paymentMethod: paymentMethod === "card" ? "CARD" : "COD",
             totalPrice,
             firstName,
             lastName,
-            email,
+            email: email.toLowerCase().trim(),
             phone,
             city,
             postalCode: postalCode || "",
@@ -231,7 +232,6 @@ export async function processCheckout(
             },
           },
         });
-
         return { order: createdOrder, resolvedLines };
       },
       {
@@ -283,7 +283,7 @@ export async function processCheckout(
             currency: "uah",
             product_data: {
               name: itemName,
-              description: description,
+              description,
             },
             unit_amount: Math.round(Number(line.fixedPrice) * 100),
           },
@@ -291,29 +291,67 @@ export async function processCheckout(
         };
       });
 
-      const stripeSession = await stripe.checkout.sessions.create({
-        payment_method_types: ["card"],
-        mode: "payment",
-        billing_address_collection: "auto",
-        line_items,
-        expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
-        success_url: `${appUrl}/${locale}/shop/order/${order.order.id}${tokenQuery}`,
-        cancel_url: `${appUrl}/${locale}/shop/order/${order.order.id}${tokenQuery}`,
-        metadata: {
-          orderId: order.order.id,
-        },
-      });
+      let checkoutUrl: string;
 
-      if (!stripeSession.url) {
-        throw new Error("Stripe session URL generation failed");
+      try {
+        const stripeSession = await stripe.checkout.sessions.create({
+          payment_method_types: ["card"],
+          mode: "payment",
+          billing_address_collection: "auto",
+          line_items,
+          expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+          success_url: `${appUrl}/${locale}/shop/order/${order.order.id}${tokenQuery}`,
+          cancel_url: `${appUrl}/${locale}/shop/order/${order.order.id}${tokenQuery}`,
+          metadata: {
+            orderId: order.order.id,
+          },
+        });
+
+        if (!stripeSession.url) {
+          throw new Error("Stripe session URL generation failed");
+        }
+
+        await prisma.order.update({
+          where: { id: order.order.id },
+          data: { stripeSessionId: stripeSession.id },
+        });
+
+        checkoutUrl = stripeSession.url;
+      } catch (stripeError) {
+        await prisma.$transaction(
+          async (tx) => {
+            const claim = await tx.order.updateMany({
+              where: {
+                id: order.order.id,
+                status: "PENDING",
+                isPaid: false,
+                stockRestored: false,
+              },
+              data: {
+                status: "CANCELLED",
+                stockRestored: true,
+                cancelledBy: "SYSTEM",
+                cancelledAt: new Date(),
+              },
+            });
+            if (claim.count === 0) return;
+
+            for (const line of order.resolvedLines) {
+              await tx.productVariant.update({
+                where: { id: line.variantId },
+                data: { stock: { increment: line.quantity } },
+              });
+            }
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+        revalidatePath("/admin");
+        revalidatePath("/admin/shop/orders");
+        updateTag(SHOP_ANALYTICS_CACHE_TAG);
+        throw stripeError;
       }
 
-      await prisma.order.update({
-        where: { id: order.order.id },
-        data: { stripeSessionId: stripeSession.id },
-      });
-
-      nativeRedirect(stripeSession.url);
+      nativeRedirect(checkoutUrl);
     }
   } catch (error: unknown) {
     const isRedirectError =
