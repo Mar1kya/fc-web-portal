@@ -232,4 +232,3 @@ export const SOFASCORE_SYNC_MAX_PAGES = 30;
 export const ORDER_STATUSES = ["ALL", "PENDING", "PAID", "SHIPPED", "DELIVERED", "CANCELLED"];
 
 export type StandingsSortKey = 'rank' | 'played' | 'win' | 'draw' | 'lose' | 'goalDifference' | 'points';
-

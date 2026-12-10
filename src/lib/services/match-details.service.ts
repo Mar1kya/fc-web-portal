@@ -1,3 +1,4 @@
+import "server-only";
 import { prisma } from "@/lib/prisma";
 import { Prisma, EventType, TeamContext } from "../../../generated/prisma";
 import { generatePlayerSlug } from "@/lib/utils/slugify";
@@ -30,18 +31,32 @@ type SofaIncidentItem = {
   assist1?: { id: number; name: string };
 };
 
+type PlayerIdMap = Map<number, string>;
+
+const SOFA_FETCH_TIMEOUT_MS = 10_000;
+
+function getRapidApiKey(): string {
+  const apiKey = process.env.RAPIDAPI_KEY;
+  if (!apiKey) {
+    throw new Error("RAPIDAPI_KEY is not configured");
+  }
+  return apiKey;
+}
+
 async function fetchSofaMatchDetails(
   sofascoreId: number,
   endpointPath: string,
 ) {
+  const apiKey = getRapidApiKey();
   const response = await fetch(
     `https://sofascore.p.rapidapi.com/matches/${endpointPath}?matchId=${sofascoreId}`,
     {
       headers: {
         "x-rapidapi-host": "sofascore.p.rapidapi.com",
-        "x-rapidapi-key": process.env.RAPIDAPI_KEY!,
+        "x-rapidapi-key": apiKey,
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(SOFA_FETCH_TIMEOUT_MS),
     },
   );
 
@@ -53,21 +68,23 @@ async function fetchSofaPlayerProfile(
   playerId: number,
 ): Promise<SofaRawPlayer | null> {
   try {
+    const apiKey = getRapidApiKey();
     const response = await fetch(
       `https://sofascore.p.rapidapi.com/players/get-info?playerId=${playerId}`,
       {
         headers: {
           "x-rapidapi-host": "sofascore.p.rapidapi.com",
-          "x-rapidapi-key": process.env.RAPIDAPI_KEY!,
+          "x-rapidapi-key": apiKey,
         },
         cache: "no-store",
+        signal: AbortSignal.timeout(SOFA_FETCH_TIMEOUT_MS),
       },
     );
 
     if (!response.ok) return null;
     const data = await response.json();
     const p = data?.player;
-    if (!p) return null;
+    if (!p || typeof p.id !== "number") return null;
 
     return {
       id: p.id,
@@ -89,100 +106,138 @@ function slugifyPlayerName(name: string, number: number): string {
 }
 
 async function generateUniquePlayerSlug(
-  tx: Prisma.TransactionClient,
   name: string,
   number: number,
+  sofascoreId: number,
 ): Promise<string> {
   const base = slugifyPlayerName(name, number);
-  let candidate = base;
-  let attempt = 1;
 
-  while (true) {
-    const existing = await tx.player.findUnique({
+  for (let attempt = 1; attempt <= 20; attempt++) {
+    const candidate = attempt === 1 ? base : `${base}-${attempt}`;
+    const existing = await prisma.player.findUnique({
       where: { slug: candidate },
       select: { id: true },
     });
     if (!existing) return candidate;
-    attempt += 1;
-    candidate = `${base}-${attempt}`;
   }
+
+  return `${base}-${sofascoreId}`;
 }
 
-async function ensurePlayerExists(
-  tx: Prisma.TransactionClient,
-  sofaPlayer: SofaRawPlayer,
+async function ensurePlayersExist(
+  sofaPlayers: Iterable<SofaRawPlayer>,
   matchTeamContext: TeamContext,
-): Promise<string | null> {
-  const existing = await tx.player.findUnique({
-    where: { sofascoreId: sofaPlayer.id },
+): Promise<PlayerIdMap> {
+  const playersList = Array.from(sofaPlayers);
+  const playerMap: PlayerIdMap = new Map();
+  if (playersList.length === 0) return playerMap;
+
+  const existingPlayers = await prisma.player.findMany({
+    where: { sofascoreId: { in: playersList.map((p) => p.id) } },
     select: {
       id: true,
+      sofascoreId: true,
       number: true,
       position: true,
-      isManualAvatar: true,
-      avatar: true,
+      deletedAt: true,
     },
   });
 
-  const jerseyNumber = sofaJerseyNumberToInt(sofaPlayer.jerseyNumber);
-  const position = sofaPlayer.position
-    ? mapSofaPosition(sofaPlayer.position)
-    : null;
+  const existingBySofaId = new Map(
+    existingPlayers
+      .filter(
+        (p): p is typeof p & { sofascoreId: number } => p.sofascoreId !== null,
+      )
+      .map((p): [number, typeof p] => [p.sofascoreId, p]),
+  );
 
-  if (existing) {
-    const patch: Prisma.PlayerUpdateInput = {};
+  for (const sofaPlayer of playersList) {
+    const existing = existingBySofaId.get(sofaPlayer.id);
+    const jerseyNumber = sofaJerseyNumberToInt(sofaPlayer.jerseyNumber);
+    const position = sofaPlayer.position
+      ? mapSofaPosition(sofaPlayer.position)
+      : null;
 
-    if (jerseyNumber !== null && jerseyNumber !== existing.number) {
-      patch.number = jerseyNumber;
+    if (existing) {
+      if (existing.deletedAt) continue;
+
+      const patch: Prisma.PlayerUpdateInput = {};
+      if (jerseyNumber !== null && jerseyNumber !== existing.number) {
+        patch.number = jerseyNumber;
+      }
+      if (position !== null && position !== existing.position) {
+        patch.position = position;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        await prisma.player.update({ where: { id: existing.id }, data: patch });
+      }
+
+      playerMap.set(sofaPlayer.id, existing.id);
+      continue;
     }
-    if (position !== null && position !== existing.position) {
-      patch.position = position;
+
+    let enriched = sofaPlayer;
+    if (jerseyNumber === null || !sofaPlayer.position) {
+      const fetched = await fetchSofaPlayerProfile(sofaPlayer.id);
+      if (fetched) {
+        enriched = { ...fetched, name: sofaPlayer.name || fetched.name };
+      }
     }
 
-    if (Object.keys(patch).length > 0) {
-      await tx.player.update({ where: { id: existing.id }, data: patch });
-    }
-
-    return existing.id;
-  }
-
-  let enriched = sofaPlayer;
-  if (jerseyNumber === null || !sofaPlayer.position) {
-    const fetched = await fetchSofaPlayerProfile(sofaPlayer.id);
-    if (fetched)
-      enriched = { ...fetched, name: sofaPlayer.name || fetched.name };
-  }
-
-  const finalNumber = sofaJerseyNumberToInt(enriched.jerseyNumber) ?? 0;
-  const finalPosition = mapSofaPosition(enriched.position);
-  const slug = await generateUniquePlayerSlug(tx, enriched.name, finalNumber);
-
-  try {
-    const created = await tx.player.create({
-      data: {
-        slug,
-        sofascoreId: sofaPlayer.id,
-        number: finalNumber,
-        position: finalPosition,
-        teamContext: matchTeamContext,
-        height: enriched.height ?? null,
-        birthDate: sofaBirthDate(enriched.dateOfBirthTimestamp),
-        nationality: enriched.country?.alpha3 ?? null,
-        avatar: sofaAvatarUrl(sofaPlayer.id),
-        translations: {
-          create: [{ language: "uk", name: sofaPlayer.name }],
-        },
-      },
-      select: { id: true },
-    });
-    return created.id;
-  } catch (err) {
-    console.error(
-      `Не вдалося автостворити гравця ${sofaPlayer.name} (${sofaPlayer.id}):`,
-      err,
+    const finalName = enriched.name || sofaPlayer.name;
+    const finalNumber = sofaJerseyNumberToInt(enriched.jerseyNumber) ?? 0;
+    const finalPosition = mapSofaPosition(enriched.position);
+    const slug = await generateUniquePlayerSlug(
+      finalName,
+      finalNumber,
+      sofaPlayer.id,
     );
-    return null;
+
+    try {
+      const created = await prisma.player.create({
+        data: {
+          slug,
+          sofascoreId: sofaPlayer.id,
+          number: finalNumber,
+          position: finalPosition,
+          teamContext: matchTeamContext,
+          height: enriched.height ?? null,
+          birthDate: sofaBirthDate(enriched.dateOfBirthTimestamp),
+          nationality: enriched.country?.alpha3 ?? null,
+          avatar: sofaAvatarUrl(sofaPlayer.id),
+          translations: {
+            create: [
+              { language: "uk", name: finalName },
+              { language: "en", name: finalName },
+            ],
+          },
+        },
+        select: { id: true },
+      });
+      playerMap.set(sofaPlayer.id, created.id);
+    } catch (err) {
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2002"
+      ) {
+        const raced = await prisma.player.findUnique({
+          where: { sofascoreId: sofaPlayer.id },
+          select: { id: true, deletedAt: true },
+        });
+        if (raced && !raced.deletedAt) {
+          playerMap.set(sofaPlayer.id, raced.id);
+          continue;
+        }
+      }
+      console.error(
+        `Не вдалося автостворити гравця ${finalName} (${sofaPlayer.id}):`,
+        err,
+      );
+    }
   }
+
+  return playerMap;
 }
 
 export async function processMatchSync(matchDbId: string) {
@@ -191,10 +246,11 @@ export async function processMatchSync(matchDbId: string) {
       where: { id: matchDbId },
     });
 
-    if (!match || !match.sofascoreId) {
-      throw new Error(
-        `Матч ${matchDbId} не знайдено або відсутній sofascoreId`,
-      );
+    if (!match || match.deletedAt || !match.sofascoreId) {
+      return {
+        success: false,
+        error: "Матч не знайдено або відсутній ідентифікатор синхронізації.",
+      };
     }
 
     const [lineupsData, incidentsData, defaultData] = await Promise.all([
@@ -204,7 +260,10 @@ export async function processMatchSync(matchDbId: string) {
     ]);
 
     if (!lineupsData || !incidentsData || !defaultData) {
-      throw new Error("Failed to fetch data from SofaScore API");
+      return {
+        success: false,
+        error: "Не вдалося отримати дані матчу із зовнішнього API.",
+      };
     }
 
     const eventDetails = defaultData.event;
@@ -221,31 +280,56 @@ export async function processMatchSync(matchDbId: string) {
       eventDetails?.awayScore?.display ??
       null;
 
-    const incidents: SofaIncidentItem[] = incidentsData.incidents || [];
+    const incidents: SofaIncidentItem[] = Array.isArray(incidentsData.incidents)
+      ? incidentsData.incidents
+      : [];
     const isOurHomeGame = match.isHomeGame;
 
-    let ourTeamLineupRaw = null;
-    let opponentLineupRaw = null;
+    const ourTeamLineupRaw =
+      lineupsData.home && lineupsData.away
+        ? isOurHomeGame
+          ? lineupsData.home
+          : lineupsData.away
+        : null;
+    const opponentLineupRaw =
+      lineupsData.home && lineupsData.away
+        ? isOurHomeGame
+          ? lineupsData.away
+          : lineupsData.home
+        : null;
+
+    const ourLineupPlayers: SofaPlayerItem[] = Array.isArray(
+      ourTeamLineupRaw?.players,
+    )
+      ? ourTeamLineupRaw.players
+      : [];
+    const opponentLineupPlayers: SofaPlayerItem[] = Array.isArray(
+      opponentLineupRaw?.players,
+    )
+      ? opponentLineupRaw.players
+      : [];
 
     const ourSofaPlayersById = new Map<number, SofaRawPlayer>();
 
-    if (lineupsData.home && lineupsData.away) {
-      ourTeamLineupRaw = isOurHomeGame ? lineupsData.home : lineupsData.away;
-      opponentLineupRaw = isOurHomeGame ? lineupsData.away : lineupsData.home;
-
-      (ourTeamLineupRaw.players as SofaPlayerItem[]).forEach((p) => {
+    ourLineupPlayers.forEach((p) => {
+      if (typeof p.player?.id === "number") {
         ourSofaPlayersById.set(p.player.id, p.player);
-      });
-    }
+      }
+    });
 
     incidents.forEach((inc) => {
-      const isOpponentIncident = inc.isHome !== match.isHomeGame;
+      const isOwnGoal =
+        inc.incidentType === "goal" && inc.incidentClass === "ownGoal";
+      const isOpponentIncident = isOwnGoal
+        ? inc.isHome === match.isHomeGame
+        : inc.isHome !== match.isHomeGame;
+
       if (isOpponentIncident) return;
 
       const addIfMissing = (
         player: { id: number; name: string } | undefined,
       ) => {
-        if (!player) return;
+        if (!player || typeof player.id !== "number") return;
         if (ourSofaPlayersById.has(player.id)) return;
         ourSofaPlayersById.set(player.id, {
           id: player.id,
@@ -258,64 +342,49 @@ export async function processMatchSync(matchDbId: string) {
       addIfMissing(inc.playerIn);
       addIfMissing(inc.playerOut);
       addIfMissing(inc.player);
-      addIfMissing(inc.assist1);
+      if (!isOwnGoal) {
+        addIfMissing(inc.assist1);
+      }
     });
 
+    const playerMap = await ensurePlayersExist(
+      ourSofaPlayersById.values(),
+      match.teamContext,
+    );
     await prisma.$transaction(
       async (tx) => {
         await tx.matchEvent.deleteMany({ where: { matchId: matchDbId } });
         await tx.matchLineup.deleteMany({ where: { matchId: matchDbId } });
 
-        const playerMap = new Map<number, string>();
-        for (const sofaPlayer of ourSofaPlayersById.values()) {
-          const dbId = await ensurePlayerExists(
-            tx,
-            sofaPlayer,
-            match.teamContext,
-          );
-          if (dbId) playerMap.set(sofaPlayer.id, dbId);
-        }
+        const opponentPlayersJSON = opponentLineupPlayers.map((p) => ({
+          name: p.player.name,
+          position: p.player.position,
+          number: p.player.jerseyNumber,
+          isStarter: !p.substitute,
+        }));
 
-        let opponentPlayersJSON: {
-          name: string;
-          position: string;
-          number: string;
-          isStarter: boolean;
-        }[] = [];
+        for (const item of ourLineupPlayers) {
+          const playerDbId = playerMap.get(item.player.id);
 
-        if (ourTeamLineupRaw && opponentLineupRaw) {
-          opponentPlayersJSON = opponentLineupRaw.players.map(
-            (p: SofaPlayerItem) => ({
-              name: p.player.name,
-              position: p.player.position,
-              number: p.player.jerseyNumber,
-              isStarter: !p.substitute,
-            }),
-          );
-
-          for (const item of ourTeamLineupRaw.players as SofaPlayerItem[]) {
-            const playerDbId = playerMap.get(item.player.id);
-
-            if (playerDbId) {
-              await tx.matchLineup.upsert({
-                where: {
-                  matchId_playerId: {
-                    matchId: matchDbId,
-                    playerId: playerDbId,
-                  },
-                },
-                create: {
+          if (playerDbId) {
+            await tx.matchLineup.upsert({
+              where: {
+                matchId_playerId: {
                   matchId: matchDbId,
                   playerId: playerDbId,
-                  isStarter: !item.substitute,
-                  played: !item.substitute,
                 },
-                update: {
-                  isStarter: !item.substitute,
-                  played: !item.substitute,
-                },
-              });
-            }
+              },
+              create: {
+                matchId: matchDbId,
+                playerId: playerDbId,
+                isStarter: !item.substitute,
+                played: !item.substitute,
+              },
+              update: {
+                isStarter: !item.substitute,
+                played: !item.substitute,
+              },
+            });
           }
         }
         for (const incident of incidents) {
@@ -402,9 +471,16 @@ export async function processMatchSync(matchDbId: string) {
               );
             }
             continue;
-          } else if (incident.incidentClass === "yellow") {
+          } else if (
+            incident.incidentType === "card" &&
+            incident.incidentClass === "yellow"
+          ) {
             eventType = EventType.YELLOW_CARD;
-          } else if (incident.incidentClass === "red") {
+          } else if (
+            incident.incidentType === "card" &&
+            (incident.incidentClass === "red" ||
+              incident.incidentClass === "yellowRed")
+          ) {
             eventType = EventType.RED_CARD;
           }
 
@@ -445,11 +521,18 @@ export async function processMatchSync(matchDbId: string) {
     );
     return { success: true };
   } catch (error: unknown) {
-    const errorMessage =
-      error instanceof Error ? error.message : "Unknown error occurred";
-    console.error(`Match sync failed for ${matchDbId}:`, errorMessage);
-    return { success: false, error: errorMessage };
+    console.error(`Match sync failed for ${matchDbId}:`, error);
+    return {
+      success: false,
+      error: "Помилка синхронізації деталей матчу.",
+    };
   }
+}
+
+function extractGoalModifier(customName: string): string | null {
+  if (customName.includes("(OG)")) return "(OG)";
+  if (customName.includes("(Pen.)")) return "(Pen.)";
+  return null;
 }
 
 async function processEvent(
@@ -468,7 +551,9 @@ async function processEvent(
       minute,
       isOpponent,
       playerId: playerIdDb,
-      customPlayerName: playerIdDb ? null : customName,
+      customPlayerName: playerIdDb
+        ? extractGoalModifier(customName)
+        : customName,
     },
   });
 }

@@ -27,22 +27,35 @@ export const SoccerBallIcon = ({ className }: { className?: string }) => (
     </svg>
 );
 
+const EVENT_ORDER: Record<EventType, number> = {
+    [EventType.SUBSTITUTION_IN]: 0,
+    [EventType.GOAL]: 1,
+    [EventType.ASSIST]: 2,
+    [EventType.YELLOW_CARD]: 3,
+    [EventType.RED_CARD]: 4,
+    [EventType.SUBSTITUTION_OUT]: 5,
+};
+
 export default function PlayerEvents({ events }: { events: MatchEvent[] }) {
     const t = useTranslations("SingleMatchPage.Lineups.Events");
     const tHero = useTranslations("SingleMatchPage.Hero");
 
     if (!events || events.length === 0) return null;
 
+    const sortedEvents = [...events].sort(
+        (a, b) => a.minute - b.minute || EVENT_ORDER[a.type] - EVENT_ORDER[b.type],
+    );
+
     return (
         <div className="flex items-center gap-2 ml-2">
-            {events.map((e, idx) => {
+            {sortedEvents.map((e) => {
                 const isOwnGoal = e.customPlayerName?.includes("(OG)");
                 const isPenalty = e.customPlayerName?.includes("(Pen.)");
 
                 switch (e.type) {
                     case EventType.GOAL:
                         return (
-                            <div key={idx} className="flex items-center gap-1" title={isOwnGoal ? tHero("ownGoal") : isPenalty ? tHero("penalty") : t("goal")}>
+                            <div key={e.id} className="flex items-center gap-1" title={isOwnGoal ? tHero("ownGoal") : isPenalty ? tHero("penalty") : t("goal")}>
                                 <SoccerBallIcon className={`w-3.5 h-3.5 drop-shadow-sm ${isOwnGoal ? 'text-red-500' : 'text-emerald-500'}`} />
                                 <span className="text-[10px] text-muted-foreground/90 font-medium">
                                     {e.minute}&apos;
@@ -52,35 +65,35 @@ export default function PlayerEvents({ events }: { events: MatchEvent[] }) {
                         );
                     case EventType.ASSIST:
                         return (
-                            <div key={idx} className="flex items-center gap-1" title={t("assist")}>
+                            <div key={e.id} className="flex items-center gap-1" title={t("assist")}>
                                 <AssistIcon className="w-3.5 h-3.5 text-emerald-500" />
                                 <span className="text-[10px] text-muted-foreground/90 font-medium">{e.minute}&apos;</span>
                             </div>
                         );
                     case EventType.YELLOW_CARD:
                         return (
-                            <div key={idx} className="flex items-center gap-1" title={t("yellowCard")}>
+                            <div key={e.id} className="flex items-center gap-1" title={t("yellowCard")}>
                                 <div className="w-2.5 h-3.5 bg-yellow-400 border border-yellow-500/50 rounded-xs shadow-sm" />
                                 <span className="text-[10px] text-muted-foreground/90 font-medium">{e.minute}&apos;</span>
                             </div>
                         );
                     case EventType.RED_CARD:
                         return (
-                            <div key={idx} className="flex items-center gap-1" title={t("redCard")}>
+                            <div key={e.id} className="flex items-center gap-1" title={t("redCard")}>
                                 <div className="w-2.5 h-3.5 bg-red-500 border border-red-600/50 rounded-xs shadow-sm" />
                                 <span className="text-[10px] text-muted-foreground/90 font-medium">{e.minute}&apos;</span>
                             </div>
                         );
                     case EventType.SUBSTITUTION_IN:
                         return (
-                            <div key={idx} className="flex items-center gap-1" title={t("subIn")}>
+                            <div key={e.id} className="flex items-center gap-1" title={t("subIn")}>
                                 <ArrowRight className="w-3.5 h-3.5 text-emerald-500" />
                                 <span className="text-[10px] text-muted-foreground/90 font-medium">{e.minute}&apos;</span>
                             </div>
                         );
                     case EventType.SUBSTITUTION_OUT:
                         return (
-                            <div key={idx} className="flex items-center gap-1" title={t("subOut")}>
+                            <div key={e.id} className="flex items-center gap-1" title={t("subOut")}>
                                 <ArrowLeft className="w-3.5 h-3.5 text-red-500" />
                                 <span className="text-[10px] text-muted-foreground/90 font-medium">{e.minute}&apos;</span>
                             </div>

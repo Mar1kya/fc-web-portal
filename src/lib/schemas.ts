@@ -333,3 +333,12 @@ export const linesSchema = z
     }),
   )
   .max(50);
+
+export const teamContextSchema = z.enum([
+  TeamContext.MAIN_TEAM,
+  TeamContext.RESERVE,
+  TeamContext.U21,
+  TeamContext.U19,
+  TeamContext.WOMEN,
+  TeamContext.GENERAL,
+]);
