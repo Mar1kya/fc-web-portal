@@ -5,6 +5,7 @@ import {
   Demographic,
   EventType,
   MatchStatus,
+  OrderStatusEnum,
   PlayerPosition,
   PostType,
   TeamContext,
@@ -86,6 +87,7 @@ export const createCheckoutSchema = (
     postalCode: z.string().optional(),
     address: z.string().optional(),
   });
+  
 export const createLinkOrderSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) => {
@@ -342,3 +344,15 @@ export const teamContextSchema = z.enum([
   TeamContext.WOMEN,
   TeamContext.GENERAL,
 ]);
+
+export const orderIdSchema = z.string().trim().min(1);
+export const guestTokenSchema = z.string().trim().min(1);
+
+export const manualOrderStatusSchema = z.enum([
+  OrderStatusEnum.PENDING,
+  OrderStatusEnum.PAID,
+  OrderStatusEnum.SHIPPED,
+  OrderStatusEnum.DELIVERED,
+]);
+
+export const isPaidSchema = z.boolean();

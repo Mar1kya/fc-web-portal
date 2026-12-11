@@ -1,6 +1,5 @@
 "use server";
 
-import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
 import { redirect as nativeRedirect } from "next/navigation";
@@ -14,6 +13,18 @@ import { verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
 import { revalidatePath, updateTag } from "next/cache";
 import { LOCALES } from "@/lib/constants";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
+import { guestTokenSchema, orderIdSchema } from "@/lib/schemas";
+import {
+  checkRateLimit,
+  formatRetryAfter,
+  getClientIp,
+} from "@/lib/rate-limit";
+import { getVerifiedUser } from "@/lib/dal";
+
+const RETRY_IP_LIMIT = 15;
+const RETRY_IP_WINDOW_MS = 10 * 60 * 1000;
+const RETRY_ORDER_LIMIT = 5;
+const RETRY_ORDER_WINDOW_MS = 5 * 60 * 1000;
 
 function isNextRedirectError(error: unknown): boolean {
   return (
@@ -25,13 +36,55 @@ function isNextRedirectError(error: unknown): boolean {
   );
 }
 
+function isStripeResourceMissingError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "resource_missing"
+  );
+}
+
+function revalidateExpiredOrderPaths(orderId: string) {
+  updateTag(SHOP_ANALYTICS_CACHE_TAG);
+  LOCALES.forEach((loc) => {
+    revalidatePath(`/${loc}/admin`);
+    revalidatePath(`/${loc}/admin/shop/orders`);
+    revalidatePath(`/${loc}/admin/shop/orders/${orderId}`);
+    revalidatePath(`/${loc}/shop/order/${orderId}`);
+    revalidatePath(`/${loc}/profile/history`);
+  });
+}
+
 export async function retryPayment(orderId: string, guestToken?: string) {
+  const parsedOrderId = orderIdSchema.safeParse(orderId);
+  if (!parsedOrderId.success) {
+    return { error: "notFound" };
+  }
+  const validOrderId = parsedOrderId.data;
+
+  const parsedToken =
+    guestToken !== undefined ? guestTokenSchema.safeParse(guestToken) : null;
+  const validGuestToken = parsedToken?.success ? parsedToken.data : undefined;
+
   try {
-    const session = await auth();
+    const ip = await getClientIp();
+    const ipLimit = await checkRateLimit(
+      `retry-payment:ip:${ip}`,
+      RETRY_IP_LIMIT,
+      RETRY_IP_WINDOW_MS,
+    );
+    if (!ipLimit.allowed) {
+      return {
+        error: "rateLimited",
+        retryAfter: formatRetryAfter(ipLimit.retryAfterMs ?? 0),
+      };
+    }
+
     const locale = await getLocale();
 
-    const order = await prisma.order.findUnique({
-      where: { id: orderId },
+    const order = await prisma.order.findFirst({
+      where: { id: validOrderId, deletedAt: null },
       include: {
         orderItems: {
           include: { product: { include: { translations: true } } },
@@ -39,14 +92,31 @@ export async function retryPayment(orderId: string, guestToken?: string) {
       },
     });
 
-    if (!order || order.deletedAt) return { error: "notFound" };
+    if (!order) return { error: "notFound" };
 
     if (order.userId) {
-      if (order.userId !== session?.user?.id) {
-        return { error: "unauthorized" };
+      const activeUser = await getVerifiedUser();
+      if (!activeUser || order.userId !== activeUser.id) {
+        return { error: "notFound" };
       }
-    } else if (!verifyGuestOrderToken(orderId, guestToken)) {
-      return { error: "unauthorized" };
+    } else if (!verifyGuestOrderToken(validOrderId, validGuestToken)) {
+      return { error: "notFound" };
+    }
+
+    const orderLimit = await checkRateLimit(
+      `retry-payment:order:${validOrderId}`,
+      RETRY_ORDER_LIMIT,
+      RETRY_ORDER_WINDOW_MS,
+    );
+    if (!orderLimit.allowed) {
+      return {
+        error: "rateLimited",
+        retryAfter: formatRetryAfter(orderLimit.retryAfterMs ?? 0),
+      };
+    }
+
+    if (order.paymentMethod !== "CARD") {
+      return { error: "invalidPaymentMethod" };
     }
 
     if (order.isPaid) return { error: "alreadyPaid" };
@@ -58,21 +128,16 @@ export async function retryPayment(orderId: string, guestToken?: string) {
       return { error: "cancelled" };
     }
 
-    const isCardPayment = order.paymentMethod === "CARD";
+    if (order.status !== "PENDING") {
+      return { error: "invalidStatus" };
+    }
+
     const timePassedMs = Date.now() - order.createdAt.getTime();
-    if (isCardPayment && timePassedMs >= PAYMENT_WINDOW_MS) {
-      const cancelled = await systemCancelExpiredOrder(orderId);
+    if (timePassedMs >= PAYMENT_WINDOW_MS) {
+      const cancelled = await systemCancelExpiredOrder(validOrderId);
       if (cancelled) {
-        revalidatePath("/admin");
-        revalidatePath("/admin/shop/orders");
-        revalidatePath(`/admin/shop/orders/${orderId}`);
-        updateTag(SHOP_ANALYTICS_CACHE_TAG);
-        LOCALES.forEach((loc) => {
-          revalidatePath(`/${loc}/shop/order/${orderId}`);
-          revalidatePath(`/${loc}/profile/history`);
-        });
+        revalidateExpiredOrderPaths(validOrderId);
       }
-      console.log("[DEBUG retryPayment]", { orderId, timePassedMs, cancelled });
       return { error: "cancelled" };
     }
 
@@ -89,7 +154,15 @@ export async function retryPayment(orderId: string, guestToken?: string) {
         }
       } catch (e) {
         if (isNextRedirectError(e)) throw e;
+        if (!isStripeResourceMissingError(e)) {
+          console.error("Stripe session retrieve error:", e);
+          return { error: "stripeError" };
+        }
       }
+    }
+
+    if (order.orderItems.length === 0) {
+      return { error: "invalidOrder" };
     }
 
     const line_items = order.orderItems.map((item) => {
@@ -98,7 +171,7 @@ export async function retryPayment(orderId: string, guestToken?: string) {
         locale,
       );
       const itemName = translatedData?.name || "Emerald Gang Product";
-      const descriptionParts = [];
+      const descriptionParts: string[] = [];
       if (item.size) descriptionParts.push(`Size: ${item.size}`);
       if (item.customName) descriptionParts.push(`Name: ${item.customName}`);
       if (item.customNumber)
@@ -122,14 +195,16 @@ export async function retryPayment(orderId: string, guestToken?: string) {
 
     const appUrl = process.env.AUTH_URL || "http://localhost:3000";
     const tokenQuery =
-      !order.userId && guestToken ? `?token=${guestToken}` : "";
+      !order.userId && validGuestToken
+        ? `?token=${encodeURIComponent(validGuestToken)}`
+        : "";
 
     const stripeSession = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
       mode: "payment",
       billing_address_collection: "auto",
       line_items,
-      expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+      expires_at: Math.floor(Date.now() / 1000) + 30 * 60 + 60,
       success_url: `${appUrl}/${locale}/shop/order/${order.id}${tokenQuery}`,
       cancel_url: `${appUrl}/${locale}/shop/order/${order.id}${tokenQuery}`,
       metadata: {
@@ -141,10 +216,26 @@ export async function retryPayment(orderId: string, guestToken?: string) {
       return { error: "stripeError" };
     }
 
-    await prisma.order.update({
-      where: { id: order.id },
+    const updated = await prisma.order.updateMany({
+      where: {
+        id: order.id,
+        deletedAt: null,
+        status: "PENDING",
+        isPaid: false,
+        paymentMethod: "CARD",
+        stripeSessionId: order.stripeSessionId,
+      },
       data: { stripeSessionId: stripeSession.id },
     });
+
+    if (updated.count === 0) {
+      await stripe.checkout.sessions
+        .expire(stripeSession.id)
+        .catch((expireErr) =>
+          console.error("Failed to expire orphaned Stripe session:", expireErr),
+        );
+      return { error: "stateChanged" };
+    }
 
     nativeRedirect(stripeSession.url);
   } catch (error: unknown) {
