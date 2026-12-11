@@ -9,6 +9,7 @@ import {
   sofaJerseyNumberToInt,
   SofaRawPlayer,
 } from "@/lib/utils/sofascore";
+import { getRapidApiKey, SOFA_FETCH_TIMEOUT_MS } from "../sofascore-config";
 
 type SofaPlayerItem = {
   substitute: boolean;
@@ -32,16 +33,6 @@ type SofaIncidentItem = {
 };
 
 type PlayerIdMap = Map<number, string>;
-
-const SOFA_FETCH_TIMEOUT_MS = 10_000;
-
-function getRapidApiKey(): string {
-  const apiKey = process.env.RAPIDAPI_KEY;
-  if (!apiKey) {
-    throw new Error("RAPIDAPI_KEY is not configured");
-  }
-  return apiKey;
-}
 
 async function fetchSofaMatchDetails(
   sofascoreId: number,

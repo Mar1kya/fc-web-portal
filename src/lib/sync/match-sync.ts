@@ -1,9 +1,10 @@
 import "server-only";
 import { TeamContext, MatchStatus } from "../../../generated/prisma";
-import { SOFASCORE_SYNC_MAX_PAGES, SOFASCORE_TEAM_IDS } from "../constants";
+import { LOCALES, SOFASCORE_SYNC_MAX_PAGES, SOFASCORE_TEAM_IDS } from "../constants";
 import { revalidatePath } from "next/cache";
 import { teamContextSchema } from "../schemas";
 import { prisma } from "../prisma";
+import { getRapidApiKey, SOFA_FETCH_TIMEOUT_MS } from "../sofascore-config";
 
 type SeasonBounds = { startDate: Date; endDate: Date };
 
@@ -34,6 +35,21 @@ type SofaScorePageResponse = {
   hasNextPage?: boolean;
   error?: unknown;
 };
+
+export type MatchSyncResult =
+  | {
+      success: true;
+      processed: number;
+      skipped: number;
+      created: number;
+      updated: number;
+      apiRequests: number;
+    }
+  | {
+      success: false;
+      error: string;
+    };
+
 const mapMatchStatus = (sofaStatus: string): MatchStatus => {
   switch (sofaStatus) {
     case "finished":
@@ -63,6 +79,7 @@ async function fetchMatchesFromSofaScore(
   maxDate.setUTCHours(23, 59, 59, 999);
 
   let pagesFetched = 0;
+  const apiKey = getRapidApiKey();
 
   for (let pageIndex = 0; pageIndex < SOFASCORE_SYNC_MAX_PAGES; pageIndex++) {
     const response = await fetch(
@@ -70,9 +87,10 @@ async function fetchMatchesFromSofaScore(
       {
         headers: {
           "x-rapidapi-host": "sofascore.p.rapidapi.com",
-          "x-rapidapi-key": process.env.RAPIDAPI_KEY!,
+          "x-rapidapi-key": apiKey,
         },
         cache: "no-store",
+        signal: AbortSignal.timeout(SOFA_FETCH_TIMEOUT_MS),
       },
     );
 
@@ -116,7 +134,7 @@ async function fetchMatchesFromSofaScore(
 
 export async function executeMatchSync(
   rawTeamContext: TeamContext = TeamContext.MAIN_TEAM,
-) {
+): Promise<MatchSyncResult> {
   const parsedContext = teamContextSchema.safeParse(rawTeamContext);
   if (!parsedContext.success) {
     return { success: false, error: "Некоректний контекст команди." };
@@ -165,7 +183,7 @@ export async function executeMatchSync(
 
     const rawMatches = [...past.events, ...future.events];
     const totalPages = past.pagesFetched + future.pagesFetched;
-    const uniqueMatchesMap = new Map();
+    const uniqueMatchesMap = new Map<number, SofaScoreEvent>();
     for (const match of rawMatches) {
       uniqueMatchesMap.set(match.id, match);
     }
@@ -316,7 +334,11 @@ export async function executeMatchSync(
       },
       { maxWait: 10000, timeout: 30000 },
     );
-    revalidatePath("/admin");
+    LOCALES.forEach((locale) => {
+      revalidatePath(`/${locale}/admin`);
+      revalidatePath(`/${locale}/admin/tournaments/matches`);
+      revalidatePath(`/${locale}/matches`);
+    });
     return {
       success: true,
       processed: allMatches.length,

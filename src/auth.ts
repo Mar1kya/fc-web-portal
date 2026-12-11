@@ -11,8 +11,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   adapter: PrismaAdapter(prisma) as any,
   session: { strategy: "jwt" },
-  pages: {
+ pages: {
     signIn: "/login",
+    error: "/login",
   },
   providers: [
     Google({
@@ -45,12 +46,48 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     }),
   ],
   callbacks: {
+    async signIn({ user, account, profile }) {
+      if (account?.provider === "google") {
+        if (!user.email) return false;
+        if (profile && profile.email_verified === false) return false;
+
+        const existingUser = await prisma.user.findUnique({
+          where: { email: user.email.toLowerCase().trim() },
+          select: { deletedAt: true },
+        });
+
+        if (existingUser?.deletedAt) {
+          return false;
+        }
+      }
+      return true;
+    },
     async jwt({ token, user }) {
       if (user) {
         token.id = user.id as string;
         token.role = user.role as UserRole;
       }
-      return token;
+
+      const userId =
+        token.sub ?? (typeof token.id === "string" ? token.id : undefined);
+      if (!userId) return null;
+
+      try {
+        const dbUser = await prisma.user.findUnique({
+          where: { id: userId },
+          select: { role: true, deletedAt: true },
+        });
+
+        if (!dbUser || dbUser.deletedAt) {
+          return null;
+        }
+
+        token.role = dbUser.role;
+        return token;
+      } catch (error) {
+        console.error("JWT user verification failed:", error);
+        return null;
+      }
     },
     async session({ session, token }) {
       if (token.sub && session.user) {
@@ -66,8 +103,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         try {
           await prisma.order.updateMany({
             where: {
-              email: user.email.toLowerCase(),
+              email: { equals: user.email.trim(), mode: "insensitive" },
               userId: null,
+              deletedAt: null,
             },
             data: {
               userId: user.id,
@@ -82,7 +120,11 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       if (account?.provider === "google" && user.email && user.id) {
         try {
           await prisma.order.updateMany({
-            where: { email: user.email.toLowerCase(), userId: null },
+            where: {
+              email: { equals: user.email.trim(), mode: "insensitive" },
+              userId: null,
+              deletedAt: null,
+            },
             data: { userId: user.id },
           });
         } catch (error) {

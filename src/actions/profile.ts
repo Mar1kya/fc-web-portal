@@ -128,11 +128,7 @@ export async function linkGuestOrder(
     if (!activeUser?.email) {
       return { message: t("unauthorized") };
     }
-
-    if (!activeUser?.email) {
-      return { message: t("unauthorized") };
-    }
-
+    
     const normalizedUserEmail = activeUser.email.trim().toLowerCase();
 
     const ip = await getClientIp();

@@ -16,7 +16,14 @@ export const getVerifiedUser = cache(async () => {
 
   const dbUser = await prisma.user.findUnique({
     where: { id: sessionUser.id },
-    select: { id: true, email: true, role: true, deletedAt: true },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      image: true,
+      role: true,
+      deletedAt: true,
+    },
   });
 
   if (!dbUser || dbUser.deletedAt) {
@@ -25,7 +32,9 @@ export const getVerifiedUser = cache(async () => {
 
   return {
     id: dbUser.id,
+    name: dbUser.name,
     email: dbUser.email,
+    image: dbUser.image,
     role: dbUser.role,
   };
 });

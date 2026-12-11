@@ -12,7 +12,7 @@ import {
 } from "@/lib/schemas";
 import { z } from "zod";
 import { getVerifiedAdmin } from "@/lib/dal";
-import { executeMatchSync } from "@/lib/sync/match-sync";
+import { executeMatchSync, MatchSyncResult } from "@/lib/sync/match-sync";
 
 const entityIdSchema = z.string().trim().min(1);
 
@@ -177,7 +177,7 @@ export async function hardDeleteMatch(id: string) {
 
 export async function syncMatchScheduleAction(
   teamContext: TeamContext = TeamContext.MAIN_TEAM,
-) {
+): Promise<MatchSyncResult> {
   if (!(await getVerifiedAdmin())) {
     return { success: false, error: "Немає прав доступу" };
   }

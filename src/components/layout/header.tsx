@@ -1,6 +1,5 @@
 import { Link } from "@/i18n/navigation";
 import SelectLanguage from "./select-language";
-import { auth } from "@/auth";
 import UserMenu from "./user-menu";
 import DesktopMenu from "./desktop-menu";
 import MobileMenu from "./mobile-menu";
@@ -9,22 +8,13 @@ import { prisma } from "@/lib/prisma";
 import { TeamContext } from "../../../generated/prisma";
 import { getTranslation } from "@/lib/utils/get-translation";
 import CartMenu from "./cart-menu";
+import { getVerifiedUser } from "@/lib/dal";
 
 export default async function Header() {
-    const session = await auth();
+    const user = await getVerifiedUser();
     const locale = await getLocale();
-    let user = session?.user
-    if (user?.email) {
-        const dbUser = await prisma.user.findUnique({
-            where: { email: user.email, deletedAt: null },
-            select: { name: true, email: true, image: true }
-        });
-
-        if (dbUser) {
-            user = { ...user, ...dbUser };
-        }
-    }
     const t = await getTranslations("Header");
+    
     const activeTeamsDb = await prisma.player.groupBy({
         by: ['teamContext'],
     });
