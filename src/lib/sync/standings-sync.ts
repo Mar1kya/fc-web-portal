@@ -6,9 +6,7 @@ import { LOCALES } from "@/lib/constants";
 import { TeamContext } from "../../../generated/prisma";
 import { resolveAndSaveTournamentSeason } from "@/lib/services/sofascore-standings.service";
 import { getRapidApiKey, SOFA_FETCH_TIMEOUT_MS } from "@/lib/sofascore-config";
-import { bootstrapInputSchema, standingsSyncInputSchema, teamContextSchema } from "@/lib/schemas";
-import { z } from "zod";
-
+import { bootstrapInputSchema, standingsSyncInputSchema } from "@/lib/schemas";
 
 export type StandingsSyncResult =
   | { success: true; updated: number; message: string }

@@ -1,11 +1,15 @@
 "use server";
 
-import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { getLocale, getTranslations } from "next-intl/server";
 import { redirect } from "@/i18n/navigation";
 import { redirect as nativeRedirect } from "next/navigation";
-import { createCheckoutSchema } from "@/lib/schemas";
+import {
+  checkoutCartSchema,
+  createCheckoutSchema,
+  deliveryMethodSchema,
+  paymentMethodSchema,
+} from "@/lib/schemas";
 import { CartItem } from "@/store/useCartStore";
 import { stripe } from "@/lib/stripe";
 import { getTranslation } from "@/lib/utils/get-translation";
@@ -13,46 +17,52 @@ import { Prisma } from "../../generated/prisma";
 import { generateGuestOrderToken } from "@/lib/utils/guest-order-token";
 import { revalidatePath, updateTag } from "next/cache";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
+import {
+  CHECKOUT_IP_LIMIT,
+  CHECKOUT_IP_WINDOW_MS,
+  LOCALES,
+} from "@/lib/constants";
+import { getVerifiedUser } from "@/lib/dal";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function getCheckoutInitialData() {
-  const session = await auth();
-  if (!session?.user?.id) return null;
+  const activeUser = await getVerifiedUser();
+  if (!activeUser) return null;
 
-  const userData = await prisma.user.findUnique({
-    where: { id: session.user.id, deletedAt: null },
+  const lastOrder = await prisma.order.findFirst({
+    where: { userId: activeUser.id, deletedAt: null },
+    orderBy: { createdAt: "desc" },
     select: {
-      name: true,
+      firstName: true,
+      lastName: true,
+      phone: true,
       email: true,
-      orders: {
-        where: { deletedAt: null },
-        orderBy: { createdAt: "desc" },
-        take: 1,
-        select: {
-          firstName: true,
-          lastName: true,
-          phone: true,
-          email: true,
-          city: true,
-          postalCode: true,
-          address: true,
-        },
-      },
+      city: true,
+      postalCode: true,
+      address: true,
     },
   });
 
-  if (!userData) return null;
-  const lastOrder = userData.orders[0] || null;
-  const nameParts = userData.name?.trim().split(" ") || [];
+  const nameParts = activeUser.name?.trim().split(/\s+/) || [];
 
   return {
     firstName: lastOrder?.firstName || nameParts[0] || "",
     lastName: lastOrder?.lastName || nameParts.slice(1).join(" ") || "",
-    email: lastOrder?.email || userData.email || "",
+    email: lastOrder?.email || activeUser.email || "",
     phone: lastOrder?.phone || "",
     city: lastOrder?.city || "",
     postalCode: lastOrder?.postalCode || "",
     address: lastOrder?.address || "",
   };
+}
+
+function revalidateCheckoutPaths() {
+  updateTag(SHOP_ANALYTICS_CACHE_TAG);
+  LOCALES.forEach((loc) => {
+    revalidatePath(`/${loc}/admin`);
+    revalidatePath(`/${loc}/admin/shop/orders`);
+    revalidatePath(`/${loc}/shop`);
+  });
 }
 
 export type CheckoutState = {
@@ -95,6 +105,34 @@ export async function processCheckout(
   const tSummary = await getTranslations("Shop.CheckoutPage.Summary");
   const locale = await getLocale();
 
+  const ip = await getClientIp();
+  const ipLimit = await checkRateLimit(
+    `checkout:ip:${ip}`,
+    CHECKOUT_IP_LIMIT,
+    CHECKOUT_IP_WINDOW_MS,
+  );
+  if (!ipLimit.allowed) {
+    return { message: tErrors("rateLimited") };
+  }
+
+  const parsedDelivery = deliveryMethodSchema.safeParse(deliveryMethod);
+  const parsedPayment = paymentMethodSchema.safeParse(paymentMethod);
+  if (!parsedDelivery.success || !parsedPayment.success) {
+    return { message: tErrors("invalidData") };
+  }
+  const validDeliveryMethod = parsedDelivery.data;
+  const validPaymentMethod = parsedPayment.data;
+
+  if (!Array.isArray(cartItems) || cartItems.length === 0) {
+    return { message: tErrors("emptyCart") };
+  }
+
+  const parsedCart = checkoutCartSchema.safeParse(cartItems);
+  if (!parsedCart.success) {
+    return { message: tErrors("invalidData") };
+  }
+  const validCartItems = parsedCart.data;
+
   const CheckoutSchema = createCheckoutSchema(tErrors);
   const validatedFields = CheckoutSchema.safeParse(
     Object.fromEntries(formData.entries()),
@@ -110,52 +148,43 @@ export async function processCheckout(
   const { firstName, lastName, email, phone, city, postalCode, address } =
     validatedFields.data;
 
-  if (deliveryMethod === "courier" && (!address || address.length < 2)) {
+  if (validDeliveryMethod === "courier" && (!address || address.length < 2)) {
     return {
       errors: { address: [tErrors("tooShort")] },
       message: tErrors("invalidData"),
     };
   }
-  if (deliveryMethod !== "courier" && (!postalCode || postalCode.length < 1)) {
+  if (
+    validDeliveryMethod !== "courier" &&
+    (!postalCode || postalCode.length < 1)
+  ) {
     return {
       errors: { postalCode: [tErrors("tooShort")] },
       message: tErrors("invalidData"),
     };
   }
 
-  const session = await auth();
+  const activeUser = await getVerifiedUser();
 
   const methodTranslate =
-    deliveryMethod === "branch"
+    validDeliveryMethod === "branch"
       ? tForm("deliveryBranch")
-      : deliveryMethod === "postomat"
+      : validDeliveryMethod === "postomat"
         ? tForm("deliveryPostomat")
         : tForm("deliveryCourier");
 
   const finalAddress =
-    deliveryMethod === "courier"
+    validDeliveryMethod === "courier"
       ? `[${methodTranslate}] ${address}`
       : `[${methodTranslate}] №${postalCode}`;
 
   try {
-    if (!Array.isArray(cartItems) || cartItems.length === 0) {
-      return { message: tErrors("emptyCart") };
-    }
-
     const order = await prisma.$transaction(
       async (tx) => {
         const resolvedLines: ResolvedLine[] = [];
         let totalPrice = new Prisma.Decimal(0);
 
-        for (const item of cartItems) {
-          if (!item.variantId) {
-            throw new Error(`MissingVariantId:${item.productId}`);
-          }
-
-          if (!Number.isInteger(item.quantity) || item.quantity < 1) {
-            throw new Error(`InvalidQuantity:${item.productId}`);
-          }
-
+        for (const item of validCartItems) {
           const variant = await tx.productVariant.findUnique({
             where: { id: item.variantId },
             include: {
@@ -206,11 +235,11 @@ export async function processCheckout(
 
         const createdOrder = await tx.order.create({
           data: {
-            userId: session?.user?.id || null,
+            userId: activeUser?.id || null,
             status: "PENDING",
             isPaid: false,
             stockRestored: false,
-            paymentMethod: paymentMethod === "card" ? "CARD" : "COD",
+            paymentMethod: validPaymentMethod === "card" ? "CARD" : "COD",
             totalPrice,
             firstName,
             lastName,
@@ -241,19 +270,19 @@ export async function processCheckout(
       },
     );
 
-    revalidatePath("/admin");
-    revalidatePath("/admin/shop/orders");
-    updateTag(SHOP_ANALYTICS_CACHE_TAG);
+    revalidateCheckoutPaths();
 
     const appUrl = process.env.AUTH_URL || "http://localhost:3000";
 
-    const isGuestOrder = !session?.user?.id;
+    const isGuestOrder = !activeUser?.id;
     const guestToken = isGuestOrder
       ? generateGuestOrderToken(order.order.id)
       : null;
-    const tokenQuery = guestToken ? `?token=${guestToken}` : "";
+    const tokenQuery = guestToken
+      ? `?token=${encodeURIComponent(guestToken)}`
+      : "";
 
-    if (paymentMethod === "cod") {
+    if (validPaymentMethod === "cod") {
       redirect({
         href: `/shop/order/${order.order.id}${tokenQuery}`,
         locale: locale,
@@ -326,6 +355,7 @@ export async function processCheckout(
                 status: "PENDING",
                 isPaid: false,
                 stockRestored: false,
+                deletedAt: null,
               },
               data: {
                 status: "CANCELLED",
@@ -345,9 +375,7 @@ export async function processCheckout(
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
-        revalidatePath("/admin");
-        revalidatePath("/admin/shop/orders");
-        updateTag(SHOP_ANALYTICS_CACHE_TAG);
+        revalidateCheckoutPaths();
         throw stripeError;
       }
 

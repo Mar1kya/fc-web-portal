@@ -2,11 +2,10 @@
 
 import { prisma } from "@/lib/prisma";
 import { revalidatePath, updateTag } from "next/cache";
-import { LOCALES } from "@/lib/constants";
+import { LOCALES, PAYMENT_WINDOW_MS } from "@/lib/constants";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
 import { getCurrentUser, getVerifiedAdmin } from "@/lib/dal";
 import {
-  PAYMENT_WINDOW_MS,
   systemCancelExpiredOrder,
 } from "../orders/system-cancel";
 

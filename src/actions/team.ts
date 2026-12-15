@@ -3,16 +3,16 @@
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
-import {
-  LOCALES,
-  SOFASCORE_TEAM_IDS,
-  TEAM_CONTEXT_PRIORITY,
-} from "@/lib/constants";
+import { LOCALES } from "@/lib/constants";
 import { PlayerPosition, TeamContext } from "../../generated/prisma";
 import { createCoachSchema, createPlayerSchema } from "@/lib/schemas";
 import { generatePlayerSlug } from "@/lib/utils/slugify";
 import slugify from "slugify";
-import { executeRosterSync, revalidatePlayerPaths, SyncRosterResult } from "@/lib/sync/roster-sync";
+import {
+  executeRosterSync,
+  revalidatePlayerPaths,
+  SyncRosterResult,
+} from "@/lib/sync/roster-sync";
 import { getVerifiedAdmin } from "@/lib/dal";
 
 export type PlayerFormState = {

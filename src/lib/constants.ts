@@ -230,7 +230,16 @@ export const NON_CANCELLABLE_STATUSES = [
 export const SOFASCORE_SYNC_MAX_PAGES = 30;
 
 export const ORDER_STATUSES = ["ALL", "PENDING", "PAID", "SHIPPED", "DELIVERED", "CANCELLED"];
-
 export type StandingsSortKey = 'rank' | 'played' | 'win' | 'draw' | 'lose' | 'goalDifference' | 'points';
-
 export const RATE_LIMIT_MAX_RETRIES = 3;
+
+export const RETRY_IP_LIMIT = 15;
+export const RETRY_IP_WINDOW_MS = 10 * 60 * 1000;
+export const RETRY_ORDER_LIMIT = 5;
+export const RETRY_ORDER_WINDOW_MS = 5 * 60 * 1000;
+
+export const CHECKOUT_IP_LIMIT = 10;
+export const CHECKOUT_IP_WINDOW_MS = 10 * 60 * 1000;
+export const PAYMENT_WINDOW_MS = 30 * 60 * 1000;
+
+export const CRON_GRACE_MS = 5 * 60 * 1000;

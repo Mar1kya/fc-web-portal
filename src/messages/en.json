@@ -644,7 +644,10 @@
       "emptyCart": "Your cart is empty",
       "invalidData": "Please check the entered data",
       "serverError": "A server error occurred. Please try again.",
-      "outOfStock": "Unfortunately, the selected quantity of this item is no longer in stock. Someone bought it slightly faster"
+      "outOfStock": "Unfortunately, the selected quantity of this item is no longer in stock. Someone bought it slightly faster",
+      "rateLimited": "Too many checkout attempts. Please wait a few minutes and try again.",
+      "productUnavailable": "One or more items in your cart are no longer available.",
+      "stockConflict": "Stock levels changed while processing your order. Please try again."
     },
     "OrderPage": {
       "title": "Order",

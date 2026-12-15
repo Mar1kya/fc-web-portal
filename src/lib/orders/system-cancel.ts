@@ -2,8 +2,8 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
 import { Prisma } from "../../../generated/prisma";
+import { PAYMENT_WINDOW_MS } from "../constants";
 
-export const PAYMENT_WINDOW_MS = 30 * 60 * 1000;
 
 export async function systemCancelExpiredOrder(orderId: string, graceMs = 0) {
   const cutoff = new Date(Date.now() - PAYMENT_WINDOW_MS - graceMs);
@@ -17,6 +17,7 @@ export async function systemCancelExpiredOrder(orderId: string, graceMs = 0) {
           isPaid: false,
           paymentMethod: "CARD",
           stockRestored: false,
+          deletedAt: null,
           createdAt: { lt: cutoff },
         },
         data: {
@@ -40,7 +41,7 @@ export async function systemCancelExpiredOrder(orderId: string, graceMs = 0) {
 
       for (const i of order?.orderItems ?? []) {
         if (i.variantId) {
-          await tx.productVariant.update({
+          await tx.productVariant.updateMany({
             where: { id: i.variantId },
             data: { stock: { increment: i.quantity } },
           });
@@ -58,8 +59,12 @@ export async function systemCancelExpiredOrder(orderId: string, graceMs = 0) {
   if (result.cancelled && result.stripeSessionId) {
     try {
       await stripe.checkout.sessions.expire(result.stripeSessionId);
-    } catch {}
+    } catch (error) {
+      console.warn(
+        `[system-cancel] Failed to expire Stripe session ${result.stripeSessionId} for order ${orderId}:`,
+        error,
+      );
+    }
   }
-
   return result.cancelled;
 }

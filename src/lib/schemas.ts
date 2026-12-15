@@ -87,7 +87,7 @@ export const createCheckoutSchema = (
     postalCode: z.string().optional(),
     address: z.string().optional(),
   });
-  
+
 export const createLinkOrderSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) => {
@@ -368,3 +368,19 @@ export const standingsSyncInputSchema = z.object({
 export const bootstrapInputSchema = z.object({
   seasonId: entityIdSchema.optional(),
 });
+
+export const deliveryMethodSchema = z.enum(["branch", "postomat", "courier"]);
+export const paymentMethodSchema = z.enum(["card", "cod"]);
+
+const checkoutCartItemSchema = z.object({
+  productId: z.string().trim().min(1).max(128),
+  variantId: z.string().trim().min(1).max(128),
+  quantity: z.number().int().min(1).max(99),
+  customName: z.string().trim().max(50).nullable().optional(),
+  customNumber: z.string().trim().max(10).nullable().optional(),
+});
+
+export const checkoutCartSchema = z
+  .array(checkoutCartItemSchema)
+  .min(1)
+  .max(50);

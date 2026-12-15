@@ -6,12 +6,11 @@ import { redirect as nativeRedirect } from "next/navigation";
 import { getLocale } from "next-intl/server";
 import { getTranslation } from "@/lib/utils/get-translation";
 import {
-  PAYMENT_WINDOW_MS,
   systemCancelExpiredOrder,
 } from "@/lib/orders/system-cancel";
 import { verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
 import { revalidatePath, updateTag } from "next/cache";
-import { LOCALES } from "@/lib/constants";
+import { LOCALES, PAYMENT_WINDOW_MS, RETRY_IP_LIMIT, RETRY_IP_WINDOW_MS, RETRY_ORDER_LIMIT, RETRY_ORDER_WINDOW_MS } from "@/lib/constants";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
 import { guestTokenSchema, orderIdSchema } from "@/lib/schemas";
 import {
@@ -20,11 +19,6 @@ import {
   getClientIp,
 } from "@/lib/rate-limit";
 import { getVerifiedUser } from "@/lib/dal";
-
-const RETRY_IP_LIMIT = 15;
-const RETRY_IP_WINDOW_MS = 10 * 60 * 1000;
-const RETRY_ORDER_LIMIT = 5;
-const RETRY_ORDER_WINDOW_MS = 5 * 60 * 1000;
 
 function isNextRedirectError(error: unknown): boolean {
   return (
