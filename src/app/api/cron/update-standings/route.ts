@@ -1,29 +1,41 @@
 import { NextResponse } from "next/server";
-import { executeStandingsSync } from "@/actions/standings";
-import { TeamContext } from "../../../../../generated/prisma";
+import { isAuthorizedCronRequest } from "@/lib/cron-auth";
+import { teamContextSchema } from "@/lib/schemas";
+import { executeStandingsSync } from "@/lib/sync/standings-sync";
 
 export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
-  const key = searchParams.get("key");
-  const contextParam = searchParams.get("context");
-  const authHeader = request.headers.get("authorization");
-
-  const isVercelCron = authHeader === `Bearer ${process.env.CRON_SECRET}`;
-  const isManualTest = key === process.env.CRON_SECRET;
-
-  if (!isVercelCron && !isManualTest) {
+  if (!isAuthorizedCronRequest(request)) {
     return new NextResponse("Unauthorized", { status: 401 });
   }
 
-  const teamContext = contextParam
-    ? (contextParam as TeamContext)
-    : undefined;
+  try {
+    const { searchParams } = new URL(request.url);
+    const contextParam = searchParams.get("context");
 
-  const result = await executeStandingsSync(teamContext);
+    let teamContext = undefined;
+    if (contextParam !== null) {
+      const parsedContext = teamContextSchema.safeParse(contextParam);
+      if (!parsedContext.success) {
+        return NextResponse.json(
+          { error: "Invalid team context" },
+          { status: 400 },
+        );
+      }
+      teamContext = parsedContext.data;
+    }
 
-  if (result.success) {
-    return NextResponse.json(result);
-  } else {
+    const result = await executeStandingsSync(teamContext);
+
+    if (result.success) {
+      return NextResponse.json(result);
+    }
+
     return NextResponse.json({ error: result.message }, { status: 500 });
+  } catch (error) {
+    console.error("[cron/standings] Unhandled error:", error);
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 },
+    );
   }
 }

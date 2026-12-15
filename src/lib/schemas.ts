@@ -356,3 +356,15 @@ export const manualOrderStatusSchema = z.enum([
 ]);
 
 export const isPaidSchema = z.boolean();
+
+export const entityIdSchema = z.string().trim().min(1).max(128);
+
+export const standingsSyncInputSchema = z.object({
+  teamContext: teamContextSchema.optional(),
+  tournamentId: entityIdSchema.optional(),
+  seasonId: entityIdSchema.optional(),
+});
+
+export const bootstrapInputSchema = z.object({
+  seasonId: entityIdSchema.optional(),
+});
