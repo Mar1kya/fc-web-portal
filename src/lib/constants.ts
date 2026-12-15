@@ -243,3 +243,6 @@ export const CHECKOUT_IP_WINDOW_MS = 10 * 60 * 1000;
 export const PAYMENT_WINDOW_MS = 30 * 60 * 1000;
 
 export const CRON_GRACE_MS = 5 * 60 * 1000;
+
+export const TARGET_SYNC_COUNT = 3;
+export const MAX_CANDIDATES_PER_RUN = 8;

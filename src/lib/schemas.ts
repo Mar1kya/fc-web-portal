@@ -384,3 +384,34 @@ export const checkoutCartSchema = z
   .array(checkoutCartItemSchema)
   .min(1)
   .max(50);
+
+export const sofascoreSeasonRowSchema = z.object({
+  id: z.number().int(),
+  name: z.string().optional(),
+  year: z.string().trim().min(1),
+});
+
+export const sofascoreStandingRowSchema = z.object({
+  position: z.number().int(),
+  points: z.number(),
+  matches: z.number().int(),
+  wins: z.number().int(),
+  draws: z.number().int(),
+  losses: z.number().int(),
+  scoresFor: z.number().int(),
+  scoresAgainst: z.number().int(),
+  team: z.object({
+    id: z.number().int(),
+    name: z.string().trim().min(1),
+  }),
+});
+
+export const sofascoreStandingsResponseSchema = z.object({
+  standings: z
+    .array(
+      z.object({
+        rows: z.array(sofascoreStandingRowSchema),
+      }),
+    )
+    .min(1),
+});

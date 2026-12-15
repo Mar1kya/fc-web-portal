@@ -6,7 +6,11 @@ import { LOCALES } from "@/lib/constants";
 import { TeamContext } from "../../../generated/prisma";
 import { resolveAndSaveTournamentSeason } from "@/lib/services/sofascore-standings.service";
 import { getRapidApiKey, SOFA_FETCH_TIMEOUT_MS } from "@/lib/sofascore-config";
-import { bootstrapInputSchema, standingsSyncInputSchema } from "@/lib/schemas";
+import {
+  bootstrapInputSchema,
+  sofascoreStandingsResponseSchema,
+  standingsSyncInputSchema,
+} from "@/lib/schemas";
 
 export type StandingsSyncResult =
   | { success: true; updated: number; message: string }
@@ -105,42 +109,58 @@ export async function executeStandingsSync(
         tournamentSeason = saved;
       }
 
-      const response = await fetch(
-        `https://sofascore.p.rapidapi.com/tournaments/get-standings?tournamentId=${tournament.sofascoreId}&seasonId=${tournamentSeason.sofascoreSeasonId}&type=total`,
-        {
-          headers: {
-            "x-rapidapi-host": "sofascore.p.rapidapi.com",
-            "x-rapidapi-key": apiKey,
+     let rawData: unknown;
+      try {
+        const response = await fetch(
+          `https://sofascore.p.rapidapi.com/tournaments/get-standings?tournamentId=${tournament.sofascoreId}&seasonId=${tournamentSeason.sofascoreSeasonId}&type=total`,
+          {
+            headers: {
+              "x-rapidapi-host": "sofascore.p.rapidapi.com",
+              "x-rapidapi-key": apiKey,
+            },
+            cache: "no-store",
+            signal: AbortSignal.timeout(SOFA_FETCH_TIMEOUT_MS),
           },
-          cache: "no-store",
-          signal: AbortSignal.timeout(SOFA_FETCH_TIMEOUT_MS),
-        },
-      );
+        );
 
-      if (!response.ok) {
+        if (!response.ok) {
+          console.error(
+            `[standings] HTTP ${response.status} для турніру ${tournament.slug} (sofascoreSeasonId=${tournamentSeason.sofascoreSeasonId})`,
+          );
+          skippedTournaments.push(tournament.slug);
+          continue;
+        }
+
+        rawData = await response.json();
+      } catch (fetchError) {
         console.error(
-          `[standings] HTTP ${response.status} для турніру ${tournament.slug} (sofascoreSeasonId=${tournamentSeason.sofascoreSeasonId})`,
+          `[standings] Мережева помилка або битий JSON для турніру ${tournament.slug}:`,
+          fetchError,
         );
         skippedTournaments.push(tournament.slug);
         continue;
       }
 
-      const data = await response.json();
-      const rows = data.standings?.[0]?.rows;
+      const parsedStandings =
+        sofascoreStandingsResponseSchema.safeParse(rawData);
+      const firstStanding = parsedStandings.success
+        ? parsedStandings.data.standings[0]
+        : undefined;
 
-      if (!rows) {
+      if (!firstStanding || firstStanding.rows.length === 0) {
         console.error(
-          `[standings] Невалідний body для турніру ${tournament.slug}: ${JSON.stringify(data).slice(0, 300)}`,
+          `[standings] Невалідний або порожній body для турніру ${tournament.slug}: ${JSON.stringify(rawData).slice(0, 300)}`,
         );
         skippedTournaments.push(tournament.slug);
         continue;
       }
 
+      const rows = firstStanding.rows;
       const tournamentSeasonId = tournamentSeason.id;
 
       await prisma.$transaction(
         async (tx) => {
-          const teamIds = rows.map((r: { team: { id: number } }) => r.team.id);
+          const teamIds = rows.map((r) => r.team.id);
 
           const existingDictionary = await tx.teamDictionary.findMany({
             where: { sofascoreId: { in: teamIds } },
@@ -172,8 +192,9 @@ export async function executeStandingsSync(
               );
               if (ukTranslation) localizedName = ukTranslation.name;
             } else {
-              const newDictEntry = await tx.teamDictionary.create({
-                data: {
+              const newDictEntry = await tx.teamDictionary.upsert({
+                where: { sofascoreId: teamId },
+                create: {
                   sofascoreId: teamId,
                   originalName,
                   teamContext: tournament.teamContext,
@@ -184,6 +205,7 @@ export async function executeStandingsSync(
                     ],
                   },
                 },
+                update: {},
                 include: { translations: true },
               });
               dictionaryMap.set(teamId, newDictEntry);
@@ -218,6 +240,13 @@ export async function executeStandingsSync(
         revalidatePath(`/${locale}/admin/tournaments/standings`);
         revalidatePath(`/${locale}/`);
       });
+    }
+
+    if (totalUpdated === 0 && skippedTournaments.length > 0) {
+      return {
+        success: false,
+        message: `Не вдалося оновити жодну таблицю. Пропущено: ${skippedTournaments.join(", ")} (див. логи сервера).`,
+      };
     }
 
     return {
@@ -293,6 +322,13 @@ export async function executeTournamentSeasonsBootstrap(
     }
 
     const failed = results.filter((r) => !r.success);
+
+    if (results.some((r) => r.success)) {
+      LOCALES.forEach((locale) => {
+        revalidatePath(`/${locale}/admin/tournaments/standings`);
+        revalidatePath(`/${locale}/standings`, "layout");
+      });
+    }
 
     return {
       success: true,
