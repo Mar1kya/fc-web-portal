@@ -4,6 +4,7 @@ import { Link } from "@/i18n/navigation"
 import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { EditGalleryForm } from "./_components/edit-gallery-form"
+import { requireAdmin } from "@/lib/dal"
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
     const { id } = await params
@@ -14,6 +15,8 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 }
 
 export default async function EditGalleryPage({ params }: { params: Promise<{ id: string }> }) {
+    await requireAdmin();
+
     const { id } = await params
 
     const gallery = await prisma.gallery.findUnique({

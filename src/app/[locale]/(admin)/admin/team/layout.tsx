@@ -1,6 +1,8 @@
+import { requireAdmin } from "@/lib/dal";
 import { TeamNav } from "./_components/team-nav";
 
-export default function TeamLayout({ children }: { children: React.ReactNode }) {
+export default async function TeamLayout({ children }: { children: React.ReactNode }) {
+    await requireAdmin()
     return (
         <div className="flex flex-col gap-6 pb-10">
             <div>

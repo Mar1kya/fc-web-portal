@@ -3,7 +3,6 @@
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { getLocale } from "next-intl/server";
 import { generateSlug } from "@/lib/utils/slugify";
 import { PostType, TeamContext } from "../../generated/prisma";
 import { createPostSchema } from "@/lib/schemas";
@@ -362,8 +361,7 @@ export async function updatePost(
     if (!existingPost) {
       return { message: "Публікацію не знайдено" };
     }
-    const oldSlug = existingPost.slug;
-
+    
     const formValues = {
       title_uk: boundData.titleUk,
       description_uk: boundData.descriptionUk,

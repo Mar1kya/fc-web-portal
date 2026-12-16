@@ -6,6 +6,7 @@ import { ArrowLeft } from "lucide-react";
 import { Suspense } from "react";
 import AdminTableSkeleton from "../../../_components/admin-table-skeleton";
 import OrdersArchiveTableSection from "./_components/orders-archive-table-section";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata: Metadata = {
     title: "Архів замовлень",
@@ -13,6 +14,8 @@ export const metadata: Metadata = {
 };
 
 export default async function OrdersArchivePage() {
+    await requireAdmin();
+
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

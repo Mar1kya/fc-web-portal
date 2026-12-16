@@ -1,5 +1,7 @@
 import RegisterForm from "@/components/auth/register-form"
-import { getTranslations } from "next-intl/server";
+import { redirect } from "@/i18n/navigation";
+import { getVerifiedUser } from "@/lib/dal";
+import { getLocale, getTranslations } from "next-intl/server";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
@@ -10,7 +12,11 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   }
 }
 
-export default function RegisterPage() {
+export default async function RegisterPage() {
+  const user = await getVerifiedUser();
+  if (user) {
+    redirect({ href: "/profile", locale: await getLocale() });
+  }
   return (
     <RegisterForm />
   )

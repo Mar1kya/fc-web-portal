@@ -10,6 +10,7 @@ import { KPICards } from "../_components/kpi-cards"
 import { PeriodSwitcher } from "../_components/period-switcher"
 import { DashboardTables } from "../_components/dashboard-tables"
 import { AnalyticsSection } from "../_components/analytics-section"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata: Metadata = {
     title: "Дашборд",
@@ -17,6 +18,7 @@ export const metadata: Metadata = {
 }
 
 export default async function AdminDashboardPage({ searchParams }: { searchParams: Promise<{ team?: string; period?: string }> }) {
+    await requireAdmin();
     const { team: teamParam, period: periodParam } = await searchParams
     const teamContext = parseTeamContext(teamParam)
     const period = parseAnalyticsPeriod(periodParam)

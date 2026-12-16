@@ -4,12 +4,15 @@ import { prisma } from "@/lib/prisma";
 import { StandingsControls } from "./_components/standings-controls";
 import StandingsTableSection from "./_components/standings-table-section";
 import AdminTableSkeleton from "../../_components/admin-table-skeleton";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata: Metadata = {
     title: "Турнірні таблиці",
 };
 
 export default async function StandingsPage({ searchParams }: { searchParams: Promise<{ seasonId?: string, tournamentId?: string }> }) {
+    await requireAdmin();
+
     const params = await searchParams;
 
     const [seasons, rawTournaments] = await Promise.all([

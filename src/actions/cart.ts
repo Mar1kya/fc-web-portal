@@ -1,11 +1,12 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
+import { linesSchema } from "@/lib/schemas";
 
 export type CartSyncLine = {
   productId: string;
   variantId: string | null;
-}
+};
 
 export type CartSyncResult = {
   productId: string;
@@ -20,12 +21,14 @@ export type CartSyncResult = {
   image?: string | null;
   translations?: { language: string; name: string }[];
   size?: string | null;
-}
+};
 
 export async function getLiveCartData(
   lines: CartSyncLine[],
 ): Promise<CartSyncResult[]> {
-  if (!Array.isArray(lines) || lines.length === 0) return [];
+  const parsed = linesSchema.safeParse(lines);
+  if (!parsed.success || parsed.data.length === 0) return [];
+  lines = parsed.data;
 
   const productIds = [...new Set(lines.map((l) => l.productId))];
 
@@ -34,10 +37,16 @@ export async function getLiveCartData(
       id: { in: productIds },
       deletedAt: null,
     },
-    include: {
-      translations: true,
-      variants: true,
-      media: { take: 1 },
+    select: {
+      id: true,
+      slug: true,
+      price: true,
+      salePrice: true,
+      isOnSale: true,
+      isArchived: true,
+      translations: { select: { language: true, name: true } },
+      variants: { select: { id: true, size: true, stock: true } },
+      media: { take: 1, select: { url: true } },
     },
   });
 

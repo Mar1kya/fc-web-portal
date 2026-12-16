@@ -8,6 +8,7 @@ import { SeasonFilter } from "../_components/season-filter";
 import { Suspense } from "react";
 import AdminTableSkeleton from "../../../_components/admin-table-skeleton";
 import MatchesArchiveTableSection from "./_components/matches-archive-table-section";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Архів матчів",
@@ -19,6 +20,8 @@ export default async function MatchesArchivePage({
 }: {
     searchParams: Promise<{ team?: string; season?: string }>;
 }) {
+    await requireAdmin();
+
     const { team, season } = await searchParams;
 
     const existingTeamsObj = await prisma.match.findMany({

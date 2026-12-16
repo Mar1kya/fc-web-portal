@@ -5,6 +5,7 @@ import { SeasonModal } from "./_components/season-modal"
 import SeasonsTableSection from "./_components/seasons-table-section"
 import { Suspense } from "react"
 import AdminTableSkeleton from "../../_components/admin-table-skeleton"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata = {
     title: "Сезони",
@@ -12,6 +13,8 @@ export const metadata = {
 }
 
 export default async function SeasonsPage() {
+    await requireAdmin();
+
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

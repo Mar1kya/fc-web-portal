@@ -1,21 +1,21 @@
 import { prisma } from "@/lib/prisma";
 import ProfileForm from "./profile-form";
 import { redirect } from "@/i18n/navigation";
+import { requireUser } from "@/lib/dal";
+import { getLocale } from "next-intl/server";
 
-export async function ProfileData({ email, locale }: { email: string; locale: string }) {
+export async function ProfileData() {
+    const sessionUser = await requireUser();
     const user = await prisma.user.findUnique({
-        where: { email }
+        where: { id: sessionUser.id, deletedAt: null },
+        select: { name: true, email: true, image: true },
     });
+    const locale = await getLocale();
 
     if (!user) {
         return redirect({ locale, href: "/login" });
     }
 
-    const userField = {
-        name: user.name,
-        email: user.email,
-        image: user.image,
-    };
 
-    return <ProfileForm user={userField} />;
+    return <ProfileForm user={user} />;
 }

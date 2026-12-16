@@ -11,37 +11,41 @@ import { toast } from "sonner";
 type RetryPaymentButtonProps = {
     orderId: string;
     expiresAt: number;
+    token?: string;
 };
 
-export default function RetryPaymentButton({ orderId, expiresAt }: RetryPaymentButtonProps) {
+export default function RetryPaymentButton({ orderId, expiresAt, token }: RetryPaymentButtonProps) {
     const [isPending, startTransition] = useTransition();
     const t = useTranslations("Shop.OrderPage");
     const router = useRouter();
     const [timeLeft, setTimeLeft] = useState<string | null>(null);
 
     useEffect(() => {
-        const calculateTime = () => {
-            const now = Date.now();
-            const diff = expiresAt - now;
-
+        const tick = () => {
+            const diff = expiresAt - Date.now();
             if (diff <= 0) {
                 setTimeLeft("00:00");
+                clearInterval(interval);
                 router.refresh();
-            } else {
-                const minutes = Math.floor(diff / 1000 / 60).toString().padStart(2, "0");
-                const seconds = Math.floor((diff / 1000) % 60).toString().padStart(2, "0");
-                setTimeLeft(`${minutes}:${seconds}`);
+                return;
             }
+            const minutes = Math.floor(diff / 1000 / 60).toString().padStart(2, "0");
+            const seconds = Math.floor((diff / 1000) % 60).toString().padStart(2, "0");
+            setTimeLeft(`${minutes}:${seconds}`);
         };
 
-        calculateTime();
-        const interval = setInterval(calculateTime, 1000);
-        return () => clearInterval(interval);
+        const initialTimer = setTimeout(tick, 0);
+        const interval = setInterval(tick, 1000);
+
+        return () => {
+            clearTimeout(initialTimer);
+            clearInterval(interval);
+        };
     }, [expiresAt, router]);
 
     const handlePayment = () => {
         startTransition(async () => {
-            const result = await retryPayment(orderId);
+            const result = await retryPayment(orderId, token);
 
             if (result?.error) {
                 if (result.error === "cancelled") {

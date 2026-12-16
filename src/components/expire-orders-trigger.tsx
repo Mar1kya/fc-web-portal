@@ -5,10 +5,10 @@ import { useRouter } from "@/i18n/navigation";
 import { cancelExpiredOrders } from "@/lib/utils/expire-order";
 
 type ExpireOrdersTriggerProps = {
-    userId?: string;
+    scope?: "own" | "all";
 };
 
-export function ExpireOrdersTrigger({ userId }: ExpireOrdersTriggerProps) {
+export function ExpireOrdersTrigger({ scope = "own" }: ExpireOrdersTriggerProps) {
     const router = useRouter();
     const [, startTransition] = useTransition();
     const hasRun = useRef(false);
@@ -18,13 +18,13 @@ export function ExpireOrdersTrigger({ userId }: ExpireOrdersTriggerProps) {
         hasRun.current = true;
 
         startTransition(async () => {
-            const result = await cancelExpiredOrders(userId);
+            const result = await cancelExpiredOrders(scope);
             if (result.expiredCount > 0) {
                 router.refresh();
             }
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [userId]);
+    }, [scope]);
 
     return null;
 }

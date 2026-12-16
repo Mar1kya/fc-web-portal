@@ -11,6 +11,8 @@ import {
   formatRetryAfter,
   getClientIp,
 } from "@/lib/rate-limit";
+import { LOCALES } from "@/lib/constants";
+import { getVerifiedUser } from "@/lib/dal";
 
 export type ProfileState = {
   errors?: {
@@ -64,7 +66,7 @@ export async function updateProfile(
 
   try {
     const existingUser = await prisma.user.findUnique({
-      where: { email: session.user.email },
+      where: { email: session.user.email, deletedAt: null },
     });
 
     if (!existingUser) {
@@ -120,57 +122,71 @@ export async function linkGuestOrder(
   formData: FormData,
 ): Promise<LinkOrderState | undefined> {
   const t = await getTranslations("ProfilePage.LinkOrder.Errors");
-  const session = await auth();
-
-  if (!session?.user?.id) {
-    return { message: t("unauthorized") };
-  }
-
-  const ip = await getClientIp();
-  const userKey = `link-order:user:${session.user.id}`;
-  const ipKey = `link-order:ip:${ip}`;
-
-  const [userLimit, ipLimit] = await Promise.all([
-    checkRateLimit(userKey, 5, 10 * 60 * 1000),
-    checkRateLimit(ipKey, 20, 60 * 60 * 1000),
-  ]);
-
-  if (!userLimit.allowed) {
-    return {
-      message: t("tooManyAttempts", {
-        time: formatRetryAfter(userLimit.retryAfterMs ?? 0),
-      }),
-    };
-  }
-
-  if (!ipLimit.allowed) {
-    return {
-      message: t("tooManyAttempts", {
-        time: formatRetryAfter(ipLimit.retryAfterMs ?? 0),
-      }),
-    };
-  }
-
-  const LinkOrderSchema = createLinkOrderSchema(t);
-  const formValues = Object.fromEntries(formData.entries());
-  const validatedFields = LinkOrderSchema.safeParse(formValues);
-
-  if (!validatedFields.success) {
-    return {
-      errors: validatedFields.error.flatten().fieldErrors,
-      message: t("invalidData"),
-    };
-  }
-
-  const { orderId, phone } = validatedFields.data;
-
-  const cleanOrderId = orderId.replace("#", "").trim().toLowerCase();
 
   try {
+    const activeUser = await getVerifiedUser();
+    if (!activeUser?.email) {
+      return { message: t("unauthorized") };
+    }
+    
+    const normalizedUserEmail = activeUser.email.trim().toLowerCase();
+
+    const ip = await getClientIp();
+    const userKey = `link-order:user:${activeUser.id}`;
+    const ipKey = `link-order:ip:${ip}`;
+
+    const [userLimit, ipLimit] = await Promise.all([
+      checkRateLimit(userKey, 5, 10 * 60 * 1000),
+      checkRateLimit(ipKey, 20, 60 * 60 * 1000),
+    ]);
+
+    if (!userLimit.allowed) {
+      return {
+        message: t("tooManyAttempts", {
+          time: formatRetryAfter(userLimit.retryAfterMs ?? 0),
+        }),
+      };
+    }
+
+    if (!ipLimit.allowed) {
+      return {
+        message: t("tooManyAttempts", {
+          time: formatRetryAfter(ipLimit.retryAfterMs ?? 0),
+        }),
+      };
+    }
+
+    if (!(formData instanceof FormData)) {
+      return { message: t("invalidData") };
+    }
+
+    const LinkOrderSchema = createLinkOrderSchema(t);
+    const formValues = Object.fromEntries(formData.entries());
+    const validatedFields = LinkOrderSchema.safeParse(formValues);
+
+    if (!validatedFields.success) {
+      return {
+        errors: validatedFields.error.flatten().fieldErrors,
+        message: t("invalidData"),
+      };
+    }
+
+    const { orderId, phone } = validatedFields.data;
+    const cleanOrderId = orderId.replace("#", "").trim().toLowerCase();
+    const phoneVariants = phone.startsWith("+380")
+      ? [phone, `0${phone.slice(4)}`]
+      : [phone, `+38${phone}`];
+
     const order = await prisma.order.findFirst({
       where: {
         id: { endsWith: cleanOrderId },
-        phone: phone,
+        phone: { in: phoneVariants },
+        email: { equals: normalizedUserEmail, mode: "insensitive" },
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        userId: true,
       },
     });
 
@@ -178,7 +194,7 @@ export async function linkGuestOrder(
       return { message: t("notFound") };
     }
 
-    if (order.userId === session.user.id) {
+    if (order.userId === activeUser.id) {
       return { message: t("alreadyLinked") };
     }
 
@@ -186,18 +202,31 @@ export async function linkGuestOrder(
       return { message: t("notFound") };
     }
 
-    await prisma.order.update({
-      where: { id: order.id },
-      data: { userId: session.user.id },
+    const updated = await prisma.order.updateMany({
+      where: {
+        id: order.id,
+        userId: null,
+        deletedAt: null,
+        email: { equals: normalizedUserEmail, mode: "insensitive" },
+      },
+      data: { userId: activeUser.id },
     });
 
-    const locale = await getLocale();
-    revalidatePath(`/${locale}/profile/history`);
+    if (updated.count === 0) {
+      return { message: t("notFound") };
+    }
+
+    LOCALES.forEach((loc) => {
+      revalidatePath(`/${loc}/profile/history`);
+      revalidatePath(`/${loc}/shop/order/${order.id}`);
+      revalidatePath(`/${loc}/admin/shop/orders/${order.id}`);
+    });
 
     return {
       success: true,
     };
-  } catch {
+  } catch (error) {
+    console.error("linkGuestOrder error:", error);
     return { message: t("defaultError") };
   }
 }

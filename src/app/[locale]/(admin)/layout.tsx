@@ -20,24 +20,24 @@ export const metadata: Metadata = {
     },
 }
 
-export default async function AdminLayout({ children, }: { children: React.ReactNode }) {
+export default async function AdminLayout({ children }: { children: React.ReactNode }) {
     const session = await auth();
-    let user = session?.user;
+    const sessionUser = session?.user;
 
-    if (!user) {
+    if (!sessionUser?.id) {
         redirect("/login");
     }
 
-    if (user?.email) {
-        const dbUser = await prisma.user.findUnique({
-            where: { email: user.email },
-            select: { name: true, email: true, image: true, role: true }
-        });
+    const dbUser = await prisma.user.findUnique({
+        where: { id: sessionUser.id, deletedAt: null },
+        select: { id: true, name: true, email: true, image: true, role: true, deletedAt: true },
+    });
 
-        if (dbUser) {
-            user = { ...user, ...dbUser };
-        }
+    if (!dbUser || dbUser.deletedAt || dbUser.role !== "ADMIN") {
+        redirect("/");
     }
+
+    const { deletedAt: _, ...user } = dbUser;
 
     if (user?.role !== "ADMIN") {
         redirect("/");

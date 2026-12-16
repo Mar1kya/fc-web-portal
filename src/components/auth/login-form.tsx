@@ -21,20 +21,26 @@ import { useTranslations } from "next-intl"
 import { useActionState, useEffect } from "react"
 import { login, loginWithGoogle } from "@/actions/auth"
 import { toast } from "sonner"
-import { Loader2 } from "lucide-react"
+import { AlertCircle, Loader2 } from "lucide-react"
+
+type LoginFormProps = React.ComponentProps<"div"> & {
+  oauthError?: string | null;
+};
 
 export default function LoginForm({
   className,
+  oauthError,
   ...props
-}: React.ComponentProps<"div">) {
+}: LoginFormProps) {
   const t = useTranslations("LoginPage");
   const [state, actionFn, isPending] = useActionState(login, undefined);
 
   useEffect(() => {
     if (state?.message) {
-      toast.error(state.message)
+      toast.error(state.message);
     }
-  }, [state?.message])
+  }, [state]);
+  
   return (
     <div className={cn("flex flex-col gap-6", className)} {...props}>
       <Card>
@@ -45,6 +51,15 @@ export default function LoginForm({
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {!state && oauthError && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{oauthError}</span>
+            </div>
+          )}
           <form action={actionFn}>
             <FieldGroup>
               <Field>

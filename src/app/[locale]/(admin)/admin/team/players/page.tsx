@@ -8,6 +8,7 @@ import AdminTableSkeleton from "../../_components/admin-table-skeleton";
 import PlayersTableSection from "./_components/players-table-section";
 import { TeamContext } from "../../../../../../../generated/prisma";
 import { TeamSwitcher } from "@/components/shared/team-switcher";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Керування командою",
@@ -15,6 +16,8 @@ export const metadata = {
 };
 
 export default async function PlayersPage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
+    await requireAdmin();
+
     const { team } = await searchParams;
 
     const existingTeamsObj = await prisma.player.findMany({
@@ -44,7 +47,7 @@ export default async function PlayersPage({ searchParams }: { searchParams: Prom
                             Архів
                         </Link>
                     </Button>
-                    <SyncRosterButton teamContext={currentTeam}/>
+                    <SyncRosterButton teamContext={currentTeam} />
                     <Button asChild className="gap-2">
                         <Link href="/admin/team/players/create">
                             <Plus className="w-4 h-4" /> Додати гравця
@@ -52,7 +55,7 @@ export default async function PlayersPage({ searchParams }: { searchParams: Prom
                     </Button>
                 </div>
             </div>
-            <Suspense key={currentTeam} fallback={<AdminTableSkeleton  />}>
+            <Suspense key={currentTeam} fallback={<AdminTableSkeleton />}>
                 <PlayersTableSection currentTeam={currentTeam} />
             </Suspense>
         </div>

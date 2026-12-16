@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { prisma } from "@/lib/prisma"
 import { CreateProductForm } from "./_components/create-product-form"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata: Metadata = {
     title: "Додати товар",
@@ -11,6 +12,8 @@ export const metadata: Metadata = {
 }
 
 export default async function CreateProductPage() {
+    await requireAdmin();
+
     const [categoriesData, playersData, colorsData, apparelTypesData] = await Promise.all([
         prisma.category.findMany({
             where: { deletedAt: null },

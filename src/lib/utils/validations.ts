@@ -2,9 +2,13 @@ import { z } from "zod";
 import { MIN_PASSWORD_LENGTH } from "../constants";
 
 export const zEmail = (errorMessage?: string) =>
-  z.string().regex(/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/, {
-    message: errorMessage,
-  });
+  z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/, {
+      message: errorMessage,
+    });
 
 export const zPassword = (errorMessage?: string) =>
   z

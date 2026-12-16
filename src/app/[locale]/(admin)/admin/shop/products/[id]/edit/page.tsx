@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { prisma } from "@/lib/prisma"
 import { EditProductForm } from "./_components/edit-product-form"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata = {
     title: "Редагувати товар",
@@ -15,6 +16,8 @@ export default async function EditProductPage({
 }: {
     params: Promise<{ id: string }>
 }) {
+    await requireAdmin();
+
     const { id } = await params
 
     const product = await prisma.product.findUnique({

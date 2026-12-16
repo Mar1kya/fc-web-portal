@@ -2,6 +2,7 @@ import { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { EditNewsForm } from "./_components/edit-news-form";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata: Metadata = {
     title: "Редагування публікації",
@@ -9,6 +10,7 @@ export const metadata: Metadata = {
 };
 
 export default async function EditNewsPage({ params }: { params: Promise<{ id: string }> }) {
+    await requireAdmin();
     const { id } = await params;
 
     const [post, players, coaches, matches] = await Promise.all([
@@ -30,18 +32,18 @@ export default async function EditNewsPage({ params }: { params: Promise<{ id: s
             where: { deletedAt: null },
             include: { translations: true },
         }),
-       prisma.match.findMany({
+        prisma.match.findMany({
             where: {
                 deletedAt: null,
                 OR: [
-                    { season: { isActive: true } }, 
-                    { relatedPosts: { some: { id } } } 
+                    { season: { isActive: true } },
+                    { relatedPosts: { some: { id } } }
                 ]
             },
             orderBy: { date: "desc" },
-            include: { 
+            include: {
                 opponent: { include: { translations: true } },
-                season: true 
+                season: true
             },
         }),
     ]);

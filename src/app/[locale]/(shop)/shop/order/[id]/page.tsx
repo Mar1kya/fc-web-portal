@@ -1,11 +1,11 @@
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/auth";
 import { notFound } from "next/navigation";
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 import { Badge } from "@/components/ui/badge";
 import { Clock, ShoppingBag } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { maskName, maskEmail, maskPhone, maskAddress } from "@/lib/utils/mask-data";
+import { maskEmail } from "@/lib/utils/mask-data";
 import { verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
 import ClearCartTrigger from "./_components/clear-cart-trigger";
 import OrderGuestBanner from "./_components/order-guest-banner";
@@ -15,8 +15,9 @@ import { getPaymentBadgeConfig, NON_CANCELLABLE_STATUSES, statusColors } from "@
 import { formatOrderDateTime } from "@/lib/utils/format-date";
 import CancelOrderDialog from "./_components/cancel-order-dialog";
 
-export async function generateMetadata({ params }: { params: Promise<{ id: string; locale: string }> }) {
-    const { id, locale } = await params;
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+    const { id } = await params;
+    const locale = await getLocale();
     const t = await getTranslations({ locale, namespace: "Shop.OrderPage.Metadata" });
     const shortId = id.slice(-6).toUpperCase();
 
@@ -30,10 +31,12 @@ export default async function OrderPage({
     params,
     searchParams,
 }: {
-    params: Promise<{ id: string; locale: string }>;
+    params: Promise<{ id: string }>;
     searchParams: Promise<{ token?: string }>;
 }) {
-    const { id, locale } = await params;
+    const { id } = await params;
+    const locale = await getLocale();
+
     const { token } = await searchParams;
     const t = await getTranslations("Shop.OrderPage");
 
@@ -54,7 +57,7 @@ export default async function OrderPage({
     const isOwner = !!order.userId && session?.user?.id === order.userId;
     const isGuestOwner = !order.userId && verifyGuestOrderToken(order.id, token);
 
-    if (order.userId && !isOwner) notFound();
+    if (!isOwner && !isGuestOwner) notFound();
 
     const isCardPayment = order.paymentMethod === "CARD";
     let currentStatus = order.status;
@@ -75,27 +78,16 @@ export default async function OrderPage({
         }
     }
 
-    const canViewFullDetails = isOwner || isGuestOwner;
-    const safeAddress = order.address || "";
-    const displayData = {
-        firstName: canViewFullDetails ? order.firstName : maskName(order.firstName),
-        lastName: canViewFullDetails ? order.lastName : maskName(order.lastName),
-        email: canViewFullDetails ? order.email : maskEmail(order.email),
-        phone: canViewFullDetails ? order.phone : maskPhone(order.phone),
-        address: canViewFullDetails ? safeAddress : maskAddress(safeAddress),
-    };
-
     const showPendingNotice = isCardPayment && !order.isPaid && !NON_RETRYABLE.includes(currentStatus);
 
     const payment = getPaymentBadgeConfig(
         order.isPaid,
-        order.status,
-        order.paymentMethod as "CARD" | "COD",
+        currentStatus,
+        order.paymentMethod,
         order.refundedAt,
     );
 
-    const canCancel =
-        (isOwner || isGuestOwner) && !NON_CANCELLABLE_STATUSES.includes(currentStatus);
+    const canCancel = !NON_CANCELLABLE_STATUSES.includes(currentStatus);
 
     return (
         <div className="max-w-4xl mx-auto space-y-8">
@@ -144,7 +136,11 @@ export default async function OrderPage({
                     </div>
                     {showRetryButton && (
                         <div className="w-full md:w-auto">
-                            <RetryPaymentButton orderId={order.id} expiresAt={expiresAt} />
+                            <RetryPaymentButton
+                                orderId={order.id}
+                                expiresAt={expiresAt}
+                                token={isGuestOwner ? token : undefined}
+                            />
                         </div>
                     )}
                     {canCancel && (
@@ -161,9 +157,9 @@ export default async function OrderPage({
                 </div>
             )}
             {!order.userId && !session && (
-                <OrderGuestBanner email={displayData.email} />
+                <OrderGuestBanner email={maskEmail(order.email)} />
             )}
-            <OrderDetails order={order} displayData={displayData} locale={locale} />
+            <OrderDetails order={order} />
         </div>
     );
 }

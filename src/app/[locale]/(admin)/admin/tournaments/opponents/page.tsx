@@ -7,6 +7,7 @@ import OpponentsTableSection from "./_components/opponents-table-section";
 import { TeamContext } from "../../../../../../../generated/prisma";
 import { prisma } from "@/lib/prisma";
 import { TeamSwitcher } from "@/components/shared/team-switcher";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Суперники",
@@ -14,6 +15,8 @@ export const metadata = {
 };
 
 export default async function OpponentsPage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
+    await requireAdmin();
+
     const { team } = await searchParams;
 
     const existingTeamsObj = await prisma.match.findMany({

@@ -9,6 +9,7 @@ import { Suspense } from "react";
 import MatchesTableSection from "./_components/matches-table-section";
 import AdminTableSkeleton from "../../_components/admin-table-skeleton";
 import { SeasonFilter } from "./_components/season-filter";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata = {
     title: "Матчі",
@@ -22,6 +23,8 @@ export default async function MatchesPage({
 }: {
     searchParams: Promise<{ team?: string; season?: string }>;
 }) {
+    await requireAdmin();
+
     const { team, season } = await searchParams;
 
     const availableTeams = Object.values(TeamContext).filter(

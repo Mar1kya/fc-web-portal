@@ -4,6 +4,7 @@ import { Link } from "@/i18n/navigation"
 import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { EditPlayerForm } from "./_components/edit-player-form"
+import { requireAdmin } from "@/lib/dal"
 
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
@@ -15,6 +16,8 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 }
 
 export default async function EditPlayerPage({ params }: { params: Promise<{ slug: string }> }) {
+    await requireAdmin();
+
     const { slug } = await params
 
     const player = await prisma.player.findUnique({

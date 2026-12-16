@@ -2,8 +2,11 @@ import { prisma } from "@/lib/prisma";
 import { TeamContext } from "../../../../../../../../generated/prisma";
 import { DataTable } from "@/components/ui/data-table";
 import { columns } from "./columns";
+import { requireAdmin } from "@/lib/dal";
 
 export default async function CoachesTableSection({ currentTeam }: { currentTeam: TeamContext }) {
+    await requireAdmin();
+
     const coaches = await prisma.coach.findMany({
         where: {
             deletedAt: null,

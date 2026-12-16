@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { DataTable } from "@/components/ui/data-table";
 import { columns } from "./columns";
 import { ExpireOrdersTrigger } from "@/components/expire-orders-trigger";
+import { requireAdmin } from "@/lib/dal";
 
 const filterConfigs = [
     {
@@ -35,6 +36,7 @@ const filterConfigs = [
 ];
 
 export default async function OrdersTableSection() {
+    await requireAdmin();
 
     const rawOrders = await prisma.order.findMany({
         where: { deletedAt: null },
@@ -67,7 +69,7 @@ export default async function OrdersTableSection() {
 
     return (
         <>
-            <ExpireOrdersTrigger />
+            <ExpireOrdersTrigger scope="all" />
             <DataTable
                 columns={columns}
                 data={orders}

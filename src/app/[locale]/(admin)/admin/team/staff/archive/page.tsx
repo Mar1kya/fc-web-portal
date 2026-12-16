@@ -8,6 +8,7 @@ import AdminTableSkeleton from "../../../_components/admin-table-skeleton"
 import CoachesArchivTableSection from "./_components/coach-archive-table-section"
 import { Suspense } from "react"
 import { TeamSwitcher } from "@/components/shared/team-switcher"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata: Metadata = {
     title: "Архів персоналу",
@@ -15,6 +16,8 @@ export const metadata: Metadata = {
 }
 
 export default async function StaffArchivePage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
+    await requireAdmin();
+
     const { team } = await searchParams;
 
     const existingTeamsObj = await prisma.coach.findMany({

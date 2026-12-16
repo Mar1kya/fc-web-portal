@@ -1,10 +1,9 @@
 import H1 from "@/components/ui/heading"
-import { getLocale, getTranslations } from "next-intl/server"
-import { auth } from "@/auth";
-import { redirect } from "@/i18n/navigation";
+import { getTranslations } from "next-intl/server"
 import { Suspense } from "react";
 import { ProfileData } from "./_components/profile-data";
 import ProfileFormSkeleton from "./_components/profile-form-skeleton";
+import { requireUser } from "@/lib/dal";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
     const { locale } = await params;
@@ -16,19 +15,14 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
 }
 
 export default async function ProfilePage() {
+    await requireUser();
     const t = await getTranslations("ProfilePage");
-    const locale = await getLocale();
-    const session = await auth();
-
-    if (!session?.user) {
-        return redirect({ locale, href: "/login" });
-    }
 
     return (
         <>
             <H1 className="pb-6 text-center lg:text-left">{t("title")}</H1>
             <Suspense fallback={<ProfileFormSkeleton />}>
-                <ProfileData email={session.user.email!} locale={locale} />
+                <ProfileData />
             </Suspense>
         </>
     );

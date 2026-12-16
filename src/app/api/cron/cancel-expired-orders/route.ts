@@ -1,24 +1,83 @@
+import {
+  systemCancelExpiredOrder,
+} from "@/lib/orders/system-cancel";
 import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CRON_GRACE_MS, LOCALES, PAYMENT_WINDOW_MS } from "@/lib/constants";
+import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
+import { isAuthorizedCronRequest } from "@/lib/cron-auth";
+
 
 export async function GET(request: Request) {
-    const authHeader = request.headers.get("authorization");
-    if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+  if (!isAuthorizedCronRequest(request)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
-    const timeLimitMs = 30 * 60 * 1000;
-    const cutoff = new Date(Date.now() - timeLimitMs);
-
-    const result = await prisma.order.updateMany({
-        where: {
-            isPaid: false,
-            paymentMethod: "CARD",
-            status: { notIn: ["CANCELLED"] },
-            createdAt: { lt: cutoff },
+  try {
+    const candidates = await prisma.order.findMany({
+      where: {
+        status: "PENDING",
+        isPaid: false,
+        paymentMethod: "CARD",
+        stockRestored: false,
+        deletedAt: null,
+        createdAt: {
+          lt: new Date(Date.now() - PAYMENT_WINDOW_MS - CRON_GRACE_MS),
         },
-        data: { status: "CANCELLED" },
+      },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+      take: 100,
     });
 
-    return NextResponse.json({ cancelledCount: result.count });
+    const cancelledIds: string[] = [];
+    let failedCount = 0;
+
+    for (const { id } of candidates) {
+      try {
+        if (await systemCancelExpiredOrder(id, CRON_GRACE_MS)) {
+          cancelledIds.push(id);
+        }
+      } catch (error) {
+        failedCount++;
+        console.error(
+          `[cron/cancel-expired-orders] Failed to cancel order ${id}:`,
+          error,
+        );
+      }
+    }
+
+    if (cancelledIds.length > 0) {
+      revalidateTag(SHOP_ANALYTICS_CACHE_TAG, "max");
+      LOCALES.forEach((locale) => {
+        revalidatePath(`/${locale}/admin`);
+        revalidatePath(`/${locale}/admin/shop/orders`);
+        revalidatePath(`/${locale}/shop`);
+        revalidatePath(`/${locale}/profile/history`);
+      });
+
+      for (const id of cancelledIds) {
+        LOCALES.forEach((locale) => {
+          revalidatePath(`/${locale}/admin/shop/orders/${id}`);
+          revalidatePath(`/${locale}/shop/order/${id}`);
+        });
+      }
+    }
+
+    const allFailed =
+      candidates.length > 0 && failedCount === candidates.length;
+    const status = allFailed ? 500 : failedCount > 0 ? 207 : 200;
+
+    return NextResponse.json(
+      { cancelledCount: cancelledIds.length, failedCount },
+      { status },
+    );
+  } catch (error) {
+    console.error("[cron/cancel-expired-orders] Unhandled error:", error);
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 },
+    );
+  }
 }

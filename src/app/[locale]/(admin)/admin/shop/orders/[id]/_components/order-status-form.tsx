@@ -29,7 +29,7 @@ import { OrderStatusEnum, PaymentMethodEnum } from "../../../../../../../../../g
 import {
     updateOrderStatus,
     updateOrderIsPaid,
-    cancelOrder,
+    cancelOrderByAdmin,
     markRefundCompleted,
     markStockRestored,
     type ManualOrderStatus,
@@ -71,10 +71,6 @@ export function OrderStatusForm({
     stockRestored,
 }: OrderStatusFormProps) {
     const router = useRouter();
-    const [status, setStatus] = useState<OrderStatusEnum>(currentStatus);
-    const [paidState, setPaidState] = useState(isPaid);
-    const [refundedAtState, setRefundedAtState] = useState(refundedAt);
-    const [stockRestoredState, setStockRestoredState] = useState(stockRestored);
     const [selectValue, setSelectValue] = useState("");
     const [isPendingStatus, startStatusTransition] = useTransition();
     const [isPendingPaid, startPaidTransition] = useTransition();
@@ -82,73 +78,58 @@ export function OrderStatusForm({
     const [isPendingStock, startStockTransition] = useTransition();
 
     const isCancelled =
-        status === OrderStatusEnum.CANCELLED ||
-        status === OrderStatusEnum.CANCELLED_REFUND_PENDING;
+        currentStatus === OrderStatusEnum.CANCELLED ||
+        currentStatus === OrderStatusEnum.CANCELLED_REFUND_PENDING;
 
     const availableStatuses = isCancelled
         ? []
-        : allowedTransitions[status as ManualOrderStatus] ?? [];
-    const isShippedOrDelivered = SHIPPED_OR_DELIVERED.includes(status);
+        : allowedTransitions[currentStatus as ManualOrderStatus] ?? [];
+    const isShippedOrDelivered = SHIPPED_OR_DELIVERED.includes(currentStatus);
 
-    const showStockRestoreButton = isCancelled && !stockRestoredState;
+    const showStockRestoreButton = isCancelled && !stockRestored;
 
     const paymentBadge = getPaymentBadgeConfig(
-        paidState,
-        status,
+        isPaid,
+        currentStatus,
         paymentMethod,
-        refundedAtState,
+        refundedAt,
     );
 
     const handleStatusChange = (value: string) => {
         const newStatus = value as ManualOrderStatus;
         startStatusTransition(async () => {
             const result = await updateOrderStatus(orderId, newStatus);
+            setSelectValue("");
             if (result.success) {
-                setStatus(newStatus);
-                setSelectValue("");
                 toast.success(result.message);
-                router.refresh();
             } else {
-                setSelectValue("");
                 toast.error(result.message);
-                router.refresh();
             }
+            router.refresh();
         });
     };
 
     const handlePaidToggle = () => {
-        const newPaid = !paidState;
         startPaidTransition(async () => {
-            const result = await updateOrderIsPaid(orderId, newPaid);
+            const result = await updateOrderIsPaid(orderId, !isPaid);
             if (result.success) {
-                setPaidState(newPaid);
                 toast.success(result.message);
-                router.refresh();
             } else {
                 toast.error(result.message);
-                router.refresh();
             }
+            router.refresh();
         });
     };
 
     const handleCancel = () => {
         startCancelTransition(async () => {
-            const result = await cancelOrder(orderId, "ADMIN");
+            const result = await cancelOrderByAdmin(orderId);
             if (result?.success) {
-                setStatus(
-                    isShippedOrDelivered
-                        ? OrderStatusEnum.CANCELLED_REFUND_PENDING
-                        : OrderStatusEnum.CANCELLED,
-                );
-                if (!isShippedOrDelivered) {
-                    setStockRestoredState(true);
-                }
                 toast.success(result.message);
-                router.refresh();
             } else {
                 toast.error(result?.message ?? "Помилка скасування");
-                router.refresh();
             }
+            router.refresh();
         });
     };
 
@@ -156,15 +137,11 @@ export function OrderStatusForm({
         startCancelTransition(async () => {
             const result = await markRefundCompleted(orderId);
             if (result.success) {
-                setStatus(OrderStatusEnum.CANCELLED);
-                setPaidState(false);
-                setRefundedAtState(new Date());
                 toast.success(result.message);
-                router.refresh();
             } else {
                 toast.error(result.message);
-                router.refresh();
             }
+            router.refresh();
         });
     };
 
@@ -172,13 +149,11 @@ export function OrderStatusForm({
         startStockTransition(async () => {
             const result = await markStockRestored(orderId);
             if (result.success) {
-                setStockRestoredState(true);
                 toast.success(result.message);
-                router.refresh();
             } else {
                 toast.error(result.message);
-                router.refresh();
             }
+            router.refresh();
         });
     };
 
@@ -192,10 +167,10 @@ export function OrderStatusForm({
                     variant="secondary"
                     className={cn(
                         "h-6 text-[10px] font-bold uppercase tracking-wider px-2 rounded-md",
-                        statusColors[status]
+                        statusColors[currentStatus]
                     )}
                 >
-                    {statusTranslations[status]}
+                    {statusTranslations[currentStatus]}
                 </Badge>
             </div>
             <div className="flex items-center gap-2">
@@ -221,12 +196,12 @@ export function OrderStatusForm({
                         variant="outline"
                         className={cn(
                             "h-6 text-[10px] font-bold uppercase tracking-wider px-2 rounded-md",
-                            stockRestoredState
+                            stockRestored 
                                 ? "bg-emerald-600/10 text-emerald-600 border-emerald-600/20"
                                 : "bg-amber-500/10 text-amber-600 border-amber-500/20"
                         )}
                     >
-                        {stockRestoredState ? "Повернено" : "Очікує повернення"}
+                        {stockRestored ? "Повернено" : "Очікує повернення"}
                     </Badge>
                 </div>
             )}
@@ -252,7 +227,7 @@ export function OrderStatusForm({
                         </SelectContent>
                     </Select>
                 )}
-                {!isCancelled && !paidState && paymentMethod === PaymentMethodEnum.COD && (
+                {!isCancelled && !isPaid && paymentMethod === PaymentMethodEnum.COD && (
                     <Button
                         variant="outline"
                         className="gap-2 text-emerald-600 hover:bg-emerald-600/10 hover:text-emerald-700"
@@ -294,7 +269,7 @@ export function OrderStatusForm({
                                     {isShippedOrDelivered
                                         ? "Замовлення вже відправлене/доставлене. Товар НЕ буде автоматично повернено на склад – поповнюйте вручну лише після фактичного повернення посилки. "
                                         : "Товар буде повернено на склад. "}
-                                    {paidState && paymentMethod === PaymentMethodEnum.CARD
+                                    {isPaid && paymentMethod === PaymentMethodEnum.CARD
                                         ? "Оплата карткою буде повернена клієнту через Stripe автоматично."
                                         : ""}
                                 </AlertDialogDescription>
@@ -308,7 +283,7 @@ export function OrderStatusForm({
                         </AlertDialogContent>
                     </AlertDialog>
                 )}
-                {status === OrderStatusEnum.CANCELLED_REFUND_PENDING && (
+                {currentStatus === OrderStatusEnum.CANCELLED_REFUND_PENDING && (
                     <Button
                         variant="outline"
                         className="gap-2 text-emerald-600 hover:bg-emerald-600/10 hover:text-emerald-700"

@@ -5,6 +5,7 @@ import DictionaryTableSection from "./_components/dictionary-table-section";
 import { prisma } from "@/lib/prisma";
 import { TeamContext } from "../../../../../../../generated/prisma";
 import { TeamSwitcher } from "@/components/shared/team-switcher";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata: Metadata = {
     title: "Словник команд",
@@ -13,6 +14,8 @@ export const metadata: Metadata = {
 };
 
 export default async function DictionaryPage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
+    await requireAdmin();
+
     const { team } = await searchParams;
 
     const existingTeamsObj = await prisma.match.findMany({

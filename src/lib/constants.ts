@@ -158,13 +158,20 @@ export function getPaymentBadgeConfig(
   paymentMethod: "CARD" | "COD",
   refundedAt: Date | null,
 ): { labelKey: string; className: string } {
-  if (status === OrderStatusEnum.CANCELLED && refundedAt) {
+  const isCancelled =
+    status === OrderStatusEnum.CANCELLED ||
+    status === OrderStatusEnum.CANCELLED_REFUND_PENDING;
+
+  if (isCancelled && refundedAt) {
     return {
       labelKey: "refunded",
       className: "bg-orange-500/10 text-orange-500 border-none",
     };
   }
-  if (status === OrderStatusEnum.CANCELLED && isPaid && !refundedAt) {
+  if (
+    status === OrderStatusEnum.CANCELLED_REFUND_PENDING ||
+    (status === OrderStatusEnum.CANCELLED && isPaid && !refundedAt)
+  ) {
     return {
       labelKey: "refundPending",
       className: "bg-amber-500/10 text-amber-500 border-none",
@@ -176,7 +183,7 @@ export function getPaymentBadgeConfig(
       className: "bg-emerald-600 hover:bg-emerald-600 text-white border-none",
     };
   }
-  if (status === OrderStatusEnum.CANCELLED) {
+  if (isCancelled) {
     return {
       labelKey: "statuses.CANCELLED",
       className: "bg-destructive/10 text-destructive border-none",
@@ -223,6 +230,19 @@ export const NON_CANCELLABLE_STATUSES = [
 export const SOFASCORE_SYNC_MAX_PAGES = 30;
 
 export const ORDER_STATUSES = ["ALL", "PENDING", "PAID", "SHIPPED", "DELIVERED", "CANCELLED"];
-
 export type StandingsSortKey = 'rank' | 'played' | 'win' | 'draw' | 'lose' | 'goalDifference' | 'points';
+export const RATE_LIMIT_MAX_RETRIES = 3;
 
+export const RETRY_IP_LIMIT = 15;
+export const RETRY_IP_WINDOW_MS = 10 * 60 * 1000;
+export const RETRY_ORDER_LIMIT = 5;
+export const RETRY_ORDER_WINDOW_MS = 5 * 60 * 1000;
+
+export const CHECKOUT_IP_LIMIT = 10;
+export const CHECKOUT_IP_WINDOW_MS = 10 * 60 * 1000;
+export const PAYMENT_WINDOW_MS = 30 * 60 * 1000;
+
+export const CRON_GRACE_MS = 5 * 60 * 1000;
+
+export const TARGET_SYNC_COUNT = 3;
+export const MAX_CANDIDATES_PER_RUN = 8;

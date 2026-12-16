@@ -1,6 +1,9 @@
+import { requireUser } from "@/lib/dal";
 import ProfileSidebar from "./_components/profile-sidebar";
 
-export default function ProfileLayout({ children }: { children: React.ReactNode; }) {
+export default async function ProfileLayout({ children }: { children: React.ReactNode; }) {
+    await requireUser();
+
     return (
         <div className="flex flex-col md:flex-row gap-8">
             <aside className="w-full md:w-64">

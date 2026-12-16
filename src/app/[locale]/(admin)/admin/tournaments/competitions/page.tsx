@@ -5,6 +5,7 @@ import { Plus, Archive } from "lucide-react";
 import { Suspense } from "react";
 import AdminTableSkeleton from "../../_components/admin-table-skeleton";
 import CompetitionsTableSection from "./_components/competitions-table-section";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata: Metadata = {
     title: "Турніри",
@@ -12,6 +13,8 @@ export const metadata: Metadata = {
 };
 
 export default async function CompetitionsPage() {
+    await requireAdmin();
+
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

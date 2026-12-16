@@ -1,7 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { CompetitionsDataTable } from "./competitions-data-table";
+import { requireAdmin } from "@/lib/dal";
 
 export default async function CompetitionsTableSection() {
+    await requireAdmin();
+
     const activeSeason = await prisma.season.findFirst({
         where: { isActive: true },
     });

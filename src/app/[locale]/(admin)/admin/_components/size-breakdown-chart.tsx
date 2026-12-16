@@ -39,24 +39,31 @@ export function SizeBreakdownChart({ data, period, products }: SizeBreakdownChar
     const chartData = [...activeData].reverse()
 
     function handleProductChange(value: string) {
-    setSelectedProductId(value)
-    setError(false)
+        setSelectedProductId(value)
+        setError(false)
 
-    if (value === ALL_PRODUCTS_VALUE) {
-        setProductData(null)
-        return
-    }
-
-    startTransition(async () => {
-        try {
-            const result = await getSizeBreakdownForProductAction(period, value)
-            setProductData(result)
-        } catch {
-            setProductData([])
-            setError(true)
+        if (value === ALL_PRODUCTS_VALUE) {
+            setProductData(null)
+            return
         }
-    })
-}
+
+        startTransition(async () => {
+            try {
+                const result = await getSizeBreakdownForProductAction(period, value)
+
+                if (!Array.isArray(result)) {
+                    setProductData([])
+                    setError(true)
+                    return
+                }
+
+                setProductData(result)
+            } catch {
+                setProductData([])
+                setError(true)
+            }
+        })
+    }
 
     const selectedProductName = products.find((p) => p.productId === selectedProductId)?.productName
 

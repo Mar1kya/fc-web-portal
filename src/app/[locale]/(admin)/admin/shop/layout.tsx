@@ -1,6 +1,9 @@
+import { requireAdmin } from "@/lib/dal";
 import { ShopNav } from "./_components/shop-nav";
 
-export default function ShopLayout({ children }: { children: React.ReactNode }) {
+export default async function ShopLayout({ children }: { children: React.ReactNode }) {
+    await requireAdmin()
+    
     return (
         <div className="flex flex-col gap-6">
             <div>

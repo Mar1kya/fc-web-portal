@@ -5,6 +5,7 @@ import { ArrowLeft } from "lucide-react";
 import CompetitionsArchiveTableSection from "./_components/competitions-archive-table-section";
 import { Suspense } from "react";
 import AdminTableSkeleton from "../../../_components/admin-table-skeleton";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata: Metadata = {
     title: "Архів турнірів",
@@ -12,6 +13,8 @@ export const metadata: Metadata = {
 };
 
 export default async function TournamentsArchivePage() {
+    await requireAdmin();
+
     return (
         <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

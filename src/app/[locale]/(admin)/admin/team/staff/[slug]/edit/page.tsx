@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { redirect } from "next/navigation"
 import { EditCoachForm } from "./_components/edit-coach-form"
+import { requireAdmin } from "@/lib/dal"
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
     const { slug } = await params
@@ -13,6 +14,8 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 }
 
 export default async function EditCoachPage({ params }: { params: Promise<{ slug: string }> }) {
+    await requireAdmin();
+
     const { slug } = await params
 
     const coach = await prisma.coach.findUnique({

@@ -2,6 +2,7 @@ import { DataTable, DataTableFilterOption } from "@/components/ui/data-table";
 import { prisma } from "@/lib/prisma";
 import { columns } from "./columns";
 import { postStatusOptions, postTypeTranslations, teamContextTranslations } from "@/lib/constants";
+import { requireAdmin } from "@/lib/dal";
 
 const newsFilters: DataTableFilterOption[] = [
     {
@@ -29,6 +30,8 @@ const newsFilters: DataTableFilterOption[] = [
 
 
 export default async function NewsTableSection() {
+    await requireAdmin();
+
     const posts = await prisma.post.findMany({
         where: { deletedAt: null },
         orderBy: { createdAt: "desc" },

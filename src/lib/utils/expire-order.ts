@@ -1,27 +1,60 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { systemCancelExpiredOrder } from "@/actions/order";
+import { revalidatePath, updateTag } from "next/cache";
+import { LOCALES, PAYMENT_WINDOW_MS } from "@/lib/constants";
+import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
+import { getCurrentUser, getVerifiedAdmin } from "@/lib/dal";
+import {
+  systemCancelExpiredOrder,
+} from "../orders/system-cancel";
 
-const PAYMENT_TIME_LIMIT_MS = 30 * 60 * 1000;
+export async function cancelExpiredOrders(scope: "own" | "all" = "own") {
+  let userIdFilter: string | undefined;
 
-export async function cancelExpiredOrders(userId?: string) {
-  const cutoff = new Date(Date.now() - PAYMENT_TIME_LIMIT_MS);
+  if (scope === "all") {
+    const admin = await getVerifiedAdmin();
+    if (!admin) return { expiredCount: 0 };
+  } else {
+    const user = await getCurrentUser();
+    if (!user?.id) return { expiredCount: 0 };
+    userIdFilter = user.id;
+  }
+
+  const cutoff = new Date(Date.now() - PAYMENT_WINDOW_MS);
 
   const expiredOrders = await prisma.order.findMany({
     where: {
-      ...(userId ? { userId } : {}),
+      ...(userIdFilter ? { userId: userIdFilter } : {}),
+      status: "PENDING",
       isPaid: false,
       paymentMethod: "CARD",
-      status: { notIn: ["CANCELLED", "CANCELLED_REFUND_PENDING"] },
+      stockRestored: false,
       createdAt: { lt: cutoff },
     },
     select: { id: true },
+    take: 50,
   });
 
+  const cancelledIds: string[] = [];
   for (const order of expiredOrders) {
-    await systemCancelExpiredOrder(order.id);
+    if (await systemCancelExpiredOrder(order.id)) {
+      cancelledIds.push(order.id);
+    }
   }
 
-  return { expiredCount: expiredOrders.length };
+  if (cancelledIds.length > 0) {
+    revalidatePath("/admin");
+    revalidatePath("/admin/shop/orders");
+    updateTag(SHOP_ANALYTICS_CACHE_TAG);
+    for (const id of cancelledIds) {
+      revalidatePath(`/admin/shop/orders/${id}`);
+      LOCALES.forEach((locale) => {
+        revalidatePath(`/${locale}/shop/order/${id}`);
+        revalidatePath(`/${locale}/profile/history`);
+      });
+    }
+  }
+
+  return { expiredCount: cancelledIds.length };
 }

@@ -4,6 +4,7 @@ import { Link } from "@/i18n/navigation"
 import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
 import { EditOpponentForm } from "./_components/edit-opponent-form"
+import { requireAdmin } from "@/lib/dal"
 
 export const metadata = {
     title: "Редагувати суперника",
@@ -11,6 +12,8 @@ export const metadata = {
 }
 
 export default async function EditOpponentPage({ params }: { params: Promise<{ id: string; locale: string }> }) {
+    await requireAdmin();
+
     const { id } = await params;
 
     const opponent = await prisma.opponent.findUnique({

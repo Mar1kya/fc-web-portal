@@ -2,6 +2,7 @@ import { Metadata } from "next"
 import { prisma } from "@/lib/prisma";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AttributeManager } from "./_components/attribute-manager";
+import { requireAdmin } from "@/lib/dal";
 
 export const metadata: Metadata = {
     title: "Атрибути товарів",
@@ -9,6 +10,8 @@ export const metadata: Metadata = {
 }
 
 export default async function AttributesPage() {
+    await requireAdmin();
+
     const [colors, apparelTypes] = await Promise.all([
         prisma.color.findMany({
             where: { deletedAt: null },

@@ -5,6 +5,7 @@ import {
   Demographic,
   EventType,
   MatchStatus,
+  OrderStatusEnum,
   PlayerPosition,
   PostType,
   TeamContext,
@@ -86,6 +87,7 @@ export const createCheckoutSchema = (
     postalCode: z.string().optional(),
     address: z.string().optional(),
   });
+
 export const createLinkOrderSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) => {
@@ -323,4 +325,93 @@ export const colorSchema = z.object({
 export const apparelTypeSchema = z.object({
   name_uk: z.string().min(1, "Введіть назву українською"),
   name_en: z.string().min(1, "Введіть назву англійською"),
+});
+
+export const linesSchema = z
+  .array(
+    z.object({
+      productId: z.string().min(1).max(64),
+      variantId: z.string().min(1).max(64).nullable(),
+    }),
+  )
+  .max(50);
+
+export const teamContextSchema = z.enum([
+  TeamContext.MAIN_TEAM,
+  TeamContext.RESERVE,
+  TeamContext.U21,
+  TeamContext.U19,
+  TeamContext.WOMEN,
+  TeamContext.GENERAL,
+]);
+
+export const orderIdSchema = z.string().trim().min(1);
+export const guestTokenSchema = z.string().trim().min(1);
+
+export const manualOrderStatusSchema = z.enum([
+  OrderStatusEnum.PENDING,
+  OrderStatusEnum.PAID,
+  OrderStatusEnum.SHIPPED,
+  OrderStatusEnum.DELIVERED,
+]);
+
+export const isPaidSchema = z.boolean();
+
+export const entityIdSchema = z.string().trim().min(1).max(128);
+
+export const standingsSyncInputSchema = z.object({
+  teamContext: teamContextSchema.optional(),
+  tournamentId: entityIdSchema.optional(),
+  seasonId: entityIdSchema.optional(),
+});
+
+export const bootstrapInputSchema = z.object({
+  seasonId: entityIdSchema.optional(),
+});
+
+export const deliveryMethodSchema = z.enum(["branch", "postomat", "courier"]);
+export const paymentMethodSchema = z.enum(["card", "cod"]);
+
+const checkoutCartItemSchema = z.object({
+  productId: z.string().trim().min(1).max(128),
+  variantId: z.string().trim().min(1).max(128),
+  quantity: z.number().int().min(1).max(99),
+  customName: z.string().trim().max(50).nullable().optional(),
+  customNumber: z.string().trim().max(10).nullable().optional(),
+});
+
+export const checkoutCartSchema = z
+  .array(checkoutCartItemSchema)
+  .min(1)
+  .max(50);
+
+export const sofascoreSeasonRowSchema = z.object({
+  id: z.number().int(),
+  name: z.string().optional(),
+  year: z.string().trim().min(1),
+});
+
+export const sofascoreStandingRowSchema = z.object({
+  position: z.number().int(),
+  points: z.number(),
+  matches: z.number().int(),
+  wins: z.number().int(),
+  draws: z.number().int(),
+  losses: z.number().int(),
+  scoresFor: z.number().int(),
+  scoresAgainst: z.number().int(),
+  team: z.object({
+    id: z.number().int(),
+    name: z.string().trim().min(1),
+  }),
+});
+
+export const sofascoreStandingsResponseSchema = z.object({
+  standings: z
+    .array(
+      z.object({
+        rows: z.array(sofascoreStandingRowSchema),
+      }),
+    )
+    .min(1),
 });

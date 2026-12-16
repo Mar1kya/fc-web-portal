@@ -639,7 +639,7 @@ model Order {
   cancelledBy           CancelledBy?
   cancelledAt           DateTime?
   refundedAt            DateTime?
-  stockRestored         Boolean           @default(true)
+  stockRestored         Boolean           @default(false)
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -647,6 +647,7 @@ model Order {
 
   @@index([deletedAt])
   @@index([isPaid, status, createdAt])
+  @@index([stripePaymentIntentId])
 }
 
 model OrderItem {
