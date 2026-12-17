@@ -40,7 +40,7 @@ export function useLiveCart() {
       getLiveCartData(
         persistedItems.map(({ productId, variantId }) => ({
           productId,
-          variantId,
+          variantId: variantId ?? null,
         })),
       ),
     {
@@ -52,10 +52,10 @@ export function useLiveCart() {
   );
 
   const items: LiveCartItem[] = persistedItems.map((cartItem) => {
+    const cartVariantId = cartItem.variantId ?? null;
     const live = liveResults?.find(
       (l) =>
-        l.productId === cartItem.productId &&
-        l.variantId === cartItem.variantId,
+        l.productId === cartItem.productId && l.variantId === cartVariantId,
     );
 
     if (!liveResults) {
@@ -76,17 +76,20 @@ export function useLiveCart() {
       };
     }
 
-    const clampedQuantity = live.stock! > 0 ? Math.min(cartItem.quantity, live.stock!) : cartItem.quantity;
+    const clampedQuantity =
+      live.stock > 0
+        ? Math.min(cartItem.quantity, live.stock)
+        : cartItem.quantity;
 
     return {
       ...cartItem,
-      price: live.price!,
+      price: live.price,
       quantity: clampedQuantity,
-      stock: live.stock!,
+      stock: live.stock,
       image: live.image ?? cartItem.image,
       translations: live.translations ?? cartItem.translations,
       slug: live.slug ?? cartItem.slug,
-      unavailable: live.stock! === 0,
+      unavailable: live.stock === 0,
       priceChanged: live.price !== cartItem.price,
       previousPrice: cartItem.price,
     };

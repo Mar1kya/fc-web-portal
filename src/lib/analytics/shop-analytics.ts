@@ -78,14 +78,16 @@ export async function getSalesTimeSeries(
   const startDate = getPeriodStartDate(period);
   const periodSql = buildPeriodSql(startDate);
   const granularity = getGranularityForPeriod(period);
-  const truncFormat = granularity === "day" ? "day" : "month";
-  const bucketSlice = granularity === "day" ? 10 : 7;
+  const bucketFormat = granularity === "day" ? "YYYY-MM-DD" : "YYYY-MM";
 
   const rows = await prisma.$queryRaw<
-    { bucket: Date; revenue: string; order_count: bigint }[]
+    { bucket: string; revenue: string; order_count: bigint }[]
   >(Prisma.sql`
     SELECT
-      DATE_TRUNC(${truncFormat}, o."createdAt" AT TIME ZONE 'Europe/Kyiv') AS bucket,
+      TO_CHAR(
+        (o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Kyiv',
+        ${bucketFormat}
+      ) AS bucket,
       SUM(o."totalPrice") AS revenue,
       COUNT(*) AS order_count
     FROM "Order" o
@@ -102,7 +104,7 @@ export async function getSalesTimeSeries(
     const revenue = Number(r.revenue);
     const orderCount = Number(r.order_count);
     return {
-      bucket: r.bucket.toISOString().slice(0, bucketSlice),
+      bucket: r.bucket,
       revenue,
       orderCount,
       aov: orderCount > 0 ? revenue / orderCount : 0,

@@ -274,8 +274,16 @@ export const createGallerySchema = z.object({
 });
 
 export const categorySchema = z.object({
-  name_uk: z.string().min(2, "Українська назва має містити мінімум 2 символи"),
-  name_en: z.string().min(2, "Англійська назва має містити мінімум 2 символи"),
+  name_uk: z
+    .string()
+    .trim()
+    .min(2, "Українська назва має містити мінімум 2 символи")
+    .max(80, "Українська назва занадто довга (макс. 80 символів)"),
+  name_en: z
+    .string()
+    .trim()
+    .min(2, "Англійська назва має містити мінімум 2 символи")
+    .max(80, "Англійська назва занадто довга (макс. 80 символів)"),
 });
 
 export const productSchema = z.object({
@@ -353,8 +361,8 @@ export const apparelTypeSchema = z.object({
 export const linesSchema = z
   .array(
     z.object({
-      productId: z.string().min(1).max(64),
-      variantId: z.string().min(1).max(64).nullable(),
+      productId: z.string().trim().min(1).max(64),
+      variantId: z.string().trim().min(1).max(64).nullable(),
     }),
   )
   .max(50);
