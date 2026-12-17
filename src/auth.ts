@@ -6,12 +6,13 @@ import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import { UserRole } from "../generated/prisma";
 import { SignInSchema } from "./lib/schemas";
+import { DUMMY_PASSWORD_HASH } from "./lib/constants";
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   adapter: PrismaAdapter(prisma) as any,
   session: { strategy: "jwt" },
- pages: {
+  pages: {
     signIn: "/login",
     error: "/login",
   },
@@ -23,25 +24,39 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     Credentials({
       async authorize(credentials) {
         const parsedCredentials = SignInSchema.safeParse(credentials);
+        if (!parsedCredentials.success) return null;
 
-        if (parsedCredentials.success) {
-          const email = parsedCredentials.data.email.toLowerCase().trim();
-          const { password } = parsedCredentials.data;
+        const email = parsedCredentials.data.email.toLowerCase().trim();
+        const { password } = parsedCredentials.data;
 
-          const user = await prisma.user.findUnique({
-            where: { email },
-          });
+        const user = await prisma.user.findUnique({
+          where: { email },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            image: true,
+            role: true,
+            password: true,
+            deletedAt: true,
+          },
+        });
 
-          if (!user || !user.password || user.deletedAt) return null;
-
-          const passwordsMatch = await bcrypt.compare(password, user.password);
-
-          if (passwordsMatch) {
-            return user;
-          }
+        if (!user || !user.password || user.deletedAt) {
+          await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+          return null;
         }
 
-        return null;
+        const passwordsMatch = await bcrypt.compare(password, user.password);
+        if (!passwordsMatch) return null;
+
+        return {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          image: user.image,
+          role: user.role,
+        };
       },
     }),
   ],
@@ -49,7 +64,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     async signIn({ user, account, profile }) {
       if (account?.provider === "google") {
         if (!user.email) return false;
-        if (profile && profile.email_verified === false) return false;
+        if (profile?.email_verified !== true) return false;
 
         const existingUser = await prisma.user.findUnique({
           where: { email: user.email.toLowerCase().trim() },

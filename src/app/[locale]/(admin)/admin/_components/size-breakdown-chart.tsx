@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useTransition } from "react"
+import { useRef, useState, useTransition } from "react"
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import {
@@ -10,8 +10,8 @@ import {
     ChartTooltipContent,
 } from "@/components/ui/chart"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { AnalyticsPeriod } from "@/lib/analytics/period"
-import { SizeBreakdownPoint, TopProductPoint } from "@/lib/analytics/shop-analytics"
+import type { AnalyticsPeriod } from "@/lib/analytics/period"
+import type { SizeBreakdownPoint, TopProductPoint } from "@/lib/analytics/shop-analytics"
 import { getSizeBreakdownForProductAction } from "@/actions/analytics"
 
 type SizeBreakdownChartProps = {
@@ -30,15 +30,25 @@ const chartConfig = {
 } satisfies ChartConfig
 
 export function SizeBreakdownChart({ data, period, products }: SizeBreakdownChartProps) {
+    const [prevPeriod, setPrevPeriod] = useState<AnalyticsPeriod>(period)
     const [selectedProductId, setSelectedProductId] = useState<string>(ALL_PRODUCTS_VALUE)
     const [productData, setProductData] = useState<SizeBreakdownPoint[] | null>(null)
     const [isPending, startTransition] = useTransition()
     const [error, setError] = useState(false)
+    const requestSeqRef = useRef(0)
+
+    if (prevPeriod !== period) {
+        setPrevPeriod(period)
+        setSelectedProductId(ALL_PRODUCTS_VALUE)
+        setProductData(null)
+        setError(false)
+    }
 
     const activeData = selectedProductId === ALL_PRODUCTS_VALUE ? data : productData ?? []
     const chartData = [...activeData].reverse()
 
     function handleProductChange(value: string) {
+        const requestId = ++requestSeqRef.current
         setSelectedProductId(value)
         setError(false)
 
@@ -50,6 +60,7 @@ export function SizeBreakdownChart({ data, period, products }: SizeBreakdownChar
         startTransition(async () => {
             try {
                 const result = await getSizeBreakdownForProductAction(period, value)
+                if (requestId !== requestSeqRef.current) return
 
                 if (!Array.isArray(result)) {
                     setProductData([])
@@ -59,6 +70,7 @@ export function SizeBreakdownChart({ data, period, products }: SizeBreakdownChar
 
                 setProductData(result)
             } catch {
+                if (requestId !== requestSeqRef.current) return
                 setProductData([])
                 setError(true)
             }

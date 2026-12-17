@@ -246,3 +246,18 @@ export const CRON_GRACE_MS = 5 * 60 * 1000;
 
 export const TARGET_SYNC_COUNT = 3;
 export const MAX_CANDIDATES_PER_RUN = 8;
+
+export const MAX_EMAIL_LENGTH = 254;
+export const MAX_PASSWORD_LENGTH = 72;
+export const MAX_PHONE_INPUT_LENGTH = 32;
+
+export const LOGIN_IP_LIMIT = 15;
+export const LOGIN_IP_WINDOW_MS = 10 * 60 * 1000;
+export const LOGIN_ACCOUNT_LIMIT = 5;
+export const LOGIN_ACCOUNT_WINDOW_MS = 5 * 60 * 1000;
+
+export const REGISTER_IP_LIMIT = 5;
+export const REGISTER_IP_WINDOW_MS = 15 * 60 * 1000;
+
+export const DUMMY_PASSWORD_HASH =
+  "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";

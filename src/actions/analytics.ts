@@ -3,20 +3,39 @@
 import { getSizeBreakdownForProduct } from "@/lib/analytics/shop-analytics";
 import type { SizeBreakdownPoint } from "@/lib/analytics/shop-analytics";
 import type { AnalyticsPeriod } from "@/lib/analytics/period";
-import { getAdmin } from "@/lib/dal";
+import { getVerifiedAdmin } from "@/lib/dal";
+import { sizeBreakdownInputSchema } from "@/lib/schemas";
 
-type ActionState = {
-  success: boolean;
+type ActionErrorState = {
+  success: false;
   message: string;
 };
 
-type SizeBreakdownActionState = SizeBreakdownPoint[] | ActionState;
+type SizeBreakdownActionState = SizeBreakdownPoint[] | ActionErrorState;
 
 export async function getSizeBreakdownForProductAction(
   period: AnalyticsPeriod,
   productId: string,
 ): Promise<SizeBreakdownActionState> {
-  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
+  if (!(await getVerifiedAdmin())) {
+    return { success: false, message: "Немає прав" };
+  }
 
-  return getSizeBreakdownForProduct(period, productId);
+  const parsed = sizeBreakdownInputSchema.safeParse({ period, productId });
+  if (!parsed.success) {
+    return { success: false, message: "Некоректні параметри запиту." };
+  }
+
+  try {
+    return await getSizeBreakdownForProduct(
+      parsed.data.period,
+      parsed.data.productId,
+    );
+  } catch (error) {
+    console.error("[analytics] getSizeBreakdownForProductAction failed:", error);
+    return {
+      success: false,
+      message: "Не вдалося завантажити аналітику розмірів.",
+    };
+  }
 }

@@ -83,7 +83,8 @@
       "weakPassword": "Password must be at least {min} characters long and include letters and numbers.",
       "invalidData": "Please check the entered data.",
       "invalidCredentials": "Invalid email or password.",
-      "defaultError": "Something went wrong. Please try again later."
+      "defaultError": "Something went wrong. Please try again later.",
+      "rateLimited": "Too many login attempts. Please wait a few minutes and try again."
     },
     "RegisterErrors": {
       "invalidName": "Name must be at least {min} characters long.",
@@ -91,7 +92,8 @@
       "emailInUse": "A user with this email already exists.",
       "weakPassword": "Password must be at least {min} characters long and include letters and numbers.",
       "invalidData": "Please check the entered data.",
-      "defaultError": "Error creating account. Please try again later."
+      "defaultError": "Error creating account. Please try again later.",
+      "rateLimited": "Too many account creation attempts. Please wait a few minutes and try again."
     }
   },
   "Header": {

@@ -28,9 +28,15 @@ export const createRegisterSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) =>
   z.object({
-    name: z.string().min(MIN_NAME_LENGTH, {
-      message: t("invalidName", { min: MIN_NAME_LENGTH }),
-    }),
+    name: z
+      .string()
+      .trim()
+      .min(MIN_NAME_LENGTH, {
+        message: t("invalidName", { min: MIN_NAME_LENGTH }),
+      })
+      .max(100, {
+        message: t("invalidData"),
+      }),
     email: zEmail(t("invalidEmail")),
     password: zPassword(t("weakPassword", { min: MIN_PASSWORD_LENGTH })),
   });
@@ -312,10 +318,19 @@ export const productSchema = z.object({
 });
 
 export const colorSchema = z.object({
-  name_uk: z.string().min(1, "Введіть назву українською"),
-  name_en: z.string().min(1, "Введіть назву англійською"),
+  name_uk: z
+    .string()
+    .trim()
+    .min(1, "Введіть назву українською")
+    .max(80, "Назва занадто довга (макс. 80 символів)"),
+  name_en: z
+    .string()
+    .trim()
+    .min(1, "Введіть назву англійською")
+    .max(80, "Назва занадто довга (макс. 80 символів)"),
   hexCode: z
     .string()
+    .trim()
     .regex(
       /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/,
       "Некоректний HEX-код (напр. #FF0000)",
@@ -323,8 +338,16 @@ export const colorSchema = z.object({
 });
 
 export const apparelTypeSchema = z.object({
-  name_uk: z.string().min(1, "Введіть назву українською"),
-  name_en: z.string().min(1, "Введіть назву англійською"),
+  name_uk: z
+    .string()
+    .trim()
+    .min(1, "Введіть назву українською")
+    .max(80, "Назва занадто довга (макс. 80 символів)"),
+  name_en: z
+    .string()
+    .trim()
+    .min(1, "Введіть назву англійською")
+    .max(80, "Назва занадто довга (макс. 80 символів)"),
 });
 
 export const linesSchema = z
@@ -414,4 +437,18 @@ export const sofascoreStandingsResponseSchema = z.object({
       }),
     )
     .min(1),
+});
+
+export const analyticsPeriodSchema = z.enum([
+  "7d",
+  "30d",
+  "90d",
+  "12m",
+  "year",
+  "all",
+]);
+
+export const sizeBreakdownInputSchema = z.object({
+  period: analyticsPeriodSchema,
+  productId: z.string().trim().min(1).max(128),
 });

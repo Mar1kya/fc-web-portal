@@ -7,6 +7,16 @@ import { AuthError } from "next-auth";
 import { redirect } from "@/i18n/navigation";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  LOGIN_ACCOUNT_LIMIT,
+  LOGIN_ACCOUNT_WINDOW_MS,
+  LOGIN_IP_LIMIT,
+  LOGIN_IP_WINDOW_MS,
+  REGISTER_IP_LIMIT,
+  REGISTER_IP_WINDOW_MS,
+} from "@/lib/constants";
+import { Prisma } from "../../generated/prisma";
 
 export type LoginState = {
   errors?: {
@@ -32,6 +42,20 @@ export async function login(
   const t = await getTranslations("Auth.LoginErrors");
   const locale = await getLocale();
 
+  if (!(formData instanceof FormData)) {
+    return { message: t("invalidData") };
+  }
+
+  const ip = await getClientIp();
+  const ipLimit = await checkRateLimit(
+    `login:ip:${ip}`,
+    LOGIN_IP_LIMIT,
+    LOGIN_IP_WINDOW_MS,
+  );
+  if (!ipLimit.allowed) {
+    return { message: t("rateLimited") };
+  }
+
   const LoginSchema = createLoginSchema(t);
   const validatedFields = LoginSchema.safeParse(
     Object.fromEntries(formData.entries()),
@@ -43,10 +67,22 @@ export async function login(
       message: t("invalidData"),
     };
   }
-  const { email, password } = validatedFields.data;
+
+  const normalizedEmail = validatedFields.data.email.trim().toLowerCase();
+  const { password } = validatedFields.data;
+
+  const accountLimit = await checkRateLimit(
+    `login:pair:${ip}:${normalizedEmail}`,
+    LOGIN_ACCOUNT_LIMIT,
+    LOGIN_ACCOUNT_WINDOW_MS,
+  );
+  if (!accountLimit.allowed) {
+    return { message: t("rateLimited") };
+  }
+
   try {
     await signIn("credentials", {
-      email,
+      email: normalizedEmail,
       password,
       redirect: false,
     });
@@ -59,9 +95,11 @@ export async function login(
           return { message: t("defaultError") };
       }
     }
-    throw error;
+    console.error("[auth] Unexpected login error:", error);
+    return { message: t("defaultError") };
   }
-  redirect({ href: "/", locale: locale });
+
+  redirect({ href: "/", locale });
 }
 
 export async function register(
@@ -70,6 +108,20 @@ export async function register(
 ): Promise<RegisterState | undefined> {
   const t = await getTranslations("Auth.RegisterErrors");
   const locale = await getLocale();
+
+  if (!(formData instanceof FormData)) {
+    return { message: t("invalidData") };
+  }
+
+  const ip = await getClientIp();
+  const ipLimit = await checkRateLimit(
+    `register:ip:${ip}`,
+    REGISTER_IP_LIMIT,
+    REGISTER_IP_WINDOW_MS,
+  );
+  if (!ipLimit.allowed) {
+    return { message: t("rateLimited") };
+  }
 
   const RegisterSchema = createRegisterSchema(t);
   const validatedFields = RegisterSchema.safeParse(
@@ -82,47 +134,44 @@ export async function register(
       message: t("invalidData"),
     };
   }
-  const { name, email, password } = validatedFields.data;
+
+  const name = validatedFields.data.name.trim();
+  const normalizedEmail = validatedFields.data.email.trim().toLowerCase();
+  const { password } = validatedFields.data;
+
   try {
     const existingUser = await prisma.user.findUnique({
-      where: {
-        email,
-      },
+      where: { email: normalizedEmail },
+      select: { id: true },
     });
     if (existingUser) {
-      return {
-        message: t("emailInUse"),
-      };
+      return { message: t("emailInUse") };
     }
+
     const hashedPassword = await bcrypt.hash(password, 10);
-    const createdUser = await prisma.user.create({
+    await prisma.user.create({
       data: {
         name,
-        email,
+        email: normalizedEmail,
         password: hashedPassword,
       },
-      select: { id: true, email: true },
+      select: { id: true },
     });
-
-    if (createdUser.email) {
-      await prisma.order.updateMany({
-        where: {
-          email: createdUser.email,
-          userId: null,
-        },
-        data: {
-          userId: createdUser.id,
-        },
-      });
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      return { message: t("emailInUse") };
     }
-  } catch {
-    return {
-      message: t("defaultError"),
-    };
+    console.error("[auth] Register error:", error);
+    return { message: t("defaultError") };
   }
-  redirect({ href: "/login", locale: locale });
+
+  redirect({ href: "/login", locale });
 }
 
 export async function loginWithGoogle() {
-  await signIn("google", { redirectTo: "/profile" });
+  const locale = await getLocale();
+  await signIn("google", { redirectTo: `/${locale}/profile` });
 }
