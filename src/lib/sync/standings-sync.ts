@@ -164,15 +164,14 @@ export async function executeStandingsSync(
 
           const existingDictionary = await tx.teamDictionary.findMany({
             where: { sofascoreId: { in: teamIds } },
-            include: { translations: true },
+            select: { sofascoreId: true, originalName: true },
           });
-          const dictionaryMap = new Map<
-            number,
-            (typeof existingDictionary)[0]
-          >();
-          existingDictionary.forEach((item) => {
-            dictionaryMap.set(item.sofascoreId, item);
-          });
+          const dictionaryMap = new Map<number, string>(
+            existingDictionary.map((item) => [
+              item.sofascoreId,
+              item.originalName,
+            ]),
+          );
 
           await tx.standing.deleteMany({
             where: { tournamentSeasonId },
@@ -182,38 +181,33 @@ export async function executeStandingsSync(
 
           for (const row of rows) {
             const teamId = row.team.id;
-            const originalName = row.team.name;
-            let localizedName = originalName;
-            const dictEntry = dictionaryMap.get(teamId);
+            const trimmedOriginalName = row.team.name.trim();
+            let canonicalName = dictionaryMap.get(teamId);
 
-            if (dictEntry) {
-              const ukTranslation = dictEntry.translations.find(
-                (t) => t.language === "uk",
-              );
-              if (ukTranslation) localizedName = ukTranslation.name;
-            } else {
+            if (canonicalName === undefined) {
               const newDictEntry = await tx.teamDictionary.upsert({
                 where: { sofascoreId: teamId },
                 create: {
                   sofascoreId: teamId,
-                  originalName,
+                  originalName: trimmedOriginalName,
                   teamContext: tournament.teamContext,
                   translations: {
                     create: [
-                      { language: "uk", name: originalName },
-                      { language: "en", name: originalName },
+                      { language: "uk", name: trimmedOriginalName },
+                      { language: "en", name: trimmedOriginalName },
                     ],
                   },
                 },
                 update: {},
-                include: { translations: true },
+                select: { originalName: true },
               });
-              dictionaryMap.set(teamId, newDictEntry);
+              canonicalName = newDictEntry.originalName;
+              dictionaryMap.set(teamId, canonicalName);
             }
 
             insertData.push({
               rank: row.position,
-              teamName: localizedName,
+              teamName: canonicalName.trim(),
               teamLogo: `https://img.sofascore.com/api/v1/team/${row.team.id}/image`,
               points: row.points,
               played: row.matches,
@@ -228,16 +222,18 @@ export async function executeStandingsSync(
           }
 
           await tx.standing.createMany({ data: insertData });
-          totalUpdated += rows.length;
         },
         { maxWait: 10000, timeout: 30000 },
       );
+
+      totalUpdated += rows.length;
     }
 
     if (totalUpdated > 0) {
       LOCALES.forEach((locale) => {
         revalidatePath(`/${locale}/standings`, "layout");
         revalidatePath(`/${locale}/admin/tournaments/standings`);
+        revalidatePath(`/${locale}/news`, "layout");
         revalidatePath(`/${locale}/`);
       });
     }

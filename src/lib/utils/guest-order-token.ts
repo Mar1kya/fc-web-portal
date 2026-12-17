@@ -1,9 +1,11 @@
+import "server-only";
 import { createHmac, timingSafeEqual } from "crypto";
 
 const DEFAULT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_TOKEN_LENGTH = 512;
 
 function getSecret(): string {
-  const secret = process.env.GUEST_ORDER_TOKEN_SECRET;
+  const secret = process.env.GUEST_ORDER_TOKEN_SECRET?.trim();
   if (!secret) {
     throw new Error(
       "GUEST_ORDER_TOKEN_SECRET is not set. Add it to your environment variables.",
@@ -11,7 +13,6 @@ function getSecret(): string {
   }
   return secret;
 }
-
 function sign(orderId: string, expiresAtMs: number): string {
   return createHmac("sha256", getSecret())
     .update(`${orderId}.${expiresAtMs}`)
@@ -33,26 +34,31 @@ export function verifyGuestOrderToken(
   orderId: string,
   token: string | null | undefined,
 ): boolean {
-  if (!token) return false;
+  if (!orderId || !token || token.length > MAX_TOKEN_LENGTH) return false;
 
   const parts = token.split(".");
   if (parts.length !== 2) return false;
 
   const [payloadB64, sigB64] = parts;
 
-  let expiresAtMs: number;
+  let rawExpiresAt: string;
+  let providedSignature: string;
   try {
-    expiresAtMs = Number(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    rawExpiresAt = Buffer.from(payloadB64, "base64url").toString("utf8");
+    providedSignature = Buffer.from(sigB64, "base64url").toString("utf8");
   } catch {
     return false;
   }
 
-  if (!Number.isFinite(expiresAtMs)) return false;
-  if (Date.now() > expiresAtMs) return false;
+  if (!/^\d{1,16}$/.test(rawExpiresAt)) return false;
+  if (!/^[0-9a-f]{64}$/.test(providedSignature)) return false;
+
+  const expiresAtMs = Number(rawExpiresAt);
+  if (!Number.isSafeInteger(expiresAtMs) || Date.now() > expiresAtMs) {
+    return false;
+  }
 
   const expectedSignature = sign(orderId, expiresAtMs);
-  const providedSignature = Buffer.from(sigB64, "base64url").toString("utf8");
-
   const expectedBuf = Buffer.from(expectedSignature, "hex");
   const providedBuf = Buffer.from(providedSignature, "hex");
 

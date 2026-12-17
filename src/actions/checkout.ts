@@ -25,35 +25,52 @@ import {
 import { getVerifiedUser } from "@/lib/dal";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
+function extractRawAddress(
+  storedAddress: string | null | undefined,
+  postalCode: string | null | undefined,
+): string {
+  if (!storedAddress) return "";
+  const withoutPrefix = storedAddress.replace(/^(?:\[[^\]]+\]\s*)+/, "").trim();
+  if (postalCode && withoutPrefix === `№${postalCode.trim()}`) {
+    return "";
+  }
+  return withoutPrefix;
+}
+
 export async function getCheckoutInitialData() {
-  const activeUser = await getVerifiedUser();
-  if (!activeUser) return null;
+  try {
+    const activeUser = await getVerifiedUser();
+    if (!activeUser) return null;
 
-  const lastOrder = await prisma.order.findFirst({
-    where: { userId: activeUser.id, deletedAt: null },
-    orderBy: { createdAt: "desc" },
-    select: {
-      firstName: true,
-      lastName: true,
-      phone: true,
-      email: true,
-      city: true,
-      postalCode: true,
-      address: true,
-    },
-  });
+    const lastOrder = await prisma.order.findFirst({
+      where: { userId: activeUser.id, deletedAt: null },
+      orderBy: { createdAt: "desc" },
+      select: {
+        firstName: true,
+        lastName: true,
+        phone: true,
+        email: true,
+        city: true,
+        postalCode: true,
+        address: true,
+      },
+    });
 
-  const nameParts = activeUser.name?.trim().split(/\s+/) || [];
+    const nameParts = activeUser.name?.trim().split(/\s+/) || [];
 
-  return {
-    firstName: lastOrder?.firstName || nameParts[0] || "",
-    lastName: lastOrder?.lastName || nameParts.slice(1).join(" ") || "",
-    email: lastOrder?.email || activeUser.email || "",
-    phone: lastOrder?.phone || "",
-    city: lastOrder?.city || "",
-    postalCode: lastOrder?.postalCode || "",
-    address: lastOrder?.address || "",
-  };
+    return {
+      firstName: lastOrder?.firstName || nameParts[0] || "",
+      lastName: lastOrder?.lastName || nameParts.slice(1).join(" ") || "",
+      email: lastOrder?.email || activeUser.email || "",
+      phone: lastOrder?.phone || "",
+      city: lastOrder?.city || "",
+      postalCode: lastOrder?.postalCode || "",
+      address: extractRawAddress(lastOrder?.address, lastOrder?.postalCode),
+    };
+  } catch (error) {
+    console.error("[checkout] getCheckoutInitialData failed:", error);
+    return null;
+  }
 }
 
 function revalidateCheckoutPaths() {
@@ -62,9 +79,9 @@ function revalidateCheckoutPaths() {
     revalidatePath(`/${loc}/admin`);
     revalidatePath(`/${loc}/admin/shop/orders`);
     revalidatePath(`/${loc}/shop`);
+    revalidatePath(`/${loc}/profile/history`);
   });
 }
-
 export type CheckoutState = {
   errors?: {
     firstName?: string[];
@@ -105,80 +122,84 @@ export async function processCheckout(
   const tSummary = await getTranslations("Shop.CheckoutPage.Summary");
   const locale = await getLocale();
 
-  const ip = await getClientIp();
-  const ipLimit = await checkRateLimit(
-    `checkout:ip:${ip}`,
-    CHECKOUT_IP_LIMIT,
-    CHECKOUT_IP_WINDOW_MS,
-  );
-  if (!ipLimit.allowed) {
-    return { message: tErrors("rateLimited") };
-  }
-
-  const parsedDelivery = deliveryMethodSchema.safeParse(deliveryMethod);
-  const parsedPayment = paymentMethodSchema.safeParse(paymentMethod);
-  if (!parsedDelivery.success || !parsedPayment.success) {
-    return { message: tErrors("invalidData") };
-  }
-  const validDeliveryMethod = parsedDelivery.data;
-  const validPaymentMethod = parsedPayment.data;
-
-  if (!Array.isArray(cartItems) || cartItems.length === 0) {
-    return { message: tErrors("emptyCart") };
-  }
-
-  const parsedCart = checkoutCartSchema.safeParse(cartItems);
-  if (!parsedCart.success) {
-    return { message: tErrors("invalidData") };
-  }
-  const validCartItems = parsedCart.data;
-
-  const CheckoutSchema = createCheckoutSchema(tErrors);
-  const validatedFields = CheckoutSchema.safeParse(
-    Object.fromEntries(formData.entries()),
-  );
-
-  if (!validatedFields.success) {
-    return {
-      errors: validatedFields.error.flatten().fieldErrors,
-      message: tErrors("invalidData"),
-    };
-  }
-
-  const { firstName, lastName, email, phone, city, postalCode, address } =
-    validatedFields.data;
-
-  if (validDeliveryMethod === "courier" && (!address || address.length < 2)) {
-    return {
-      errors: { address: [tErrors("tooShort")] },
-      message: tErrors("invalidData"),
-    };
-  }
-  if (
-    validDeliveryMethod !== "courier" &&
-    (!postalCode || postalCode.length < 1)
-  ) {
-    return {
-      errors: { postalCode: [tErrors("tooShort")] },
-      message: tErrors("invalidData"),
-    };
-  }
-
-  const activeUser = await getVerifiedUser();
-
-  const methodTranslate =
-    validDeliveryMethod === "branch"
-      ? tForm("deliveryBranch")
-      : validDeliveryMethod === "postomat"
-        ? tForm("deliveryPostomat")
-        : tForm("deliveryCourier");
-
-  const finalAddress =
-    validDeliveryMethod === "courier"
-      ? `[${methodTranslate}] ${address}`
-      : `[${methodTranslate}] №${postalCode}`;
-
   try {
+    if (!(formData instanceof FormData)) {
+      return { message: tErrors("invalidData") };
+    }
+
+    const ip = await getClientIp();
+    const ipLimit = await checkRateLimit(
+      `checkout:ip:${ip}`,
+      CHECKOUT_IP_LIMIT,
+      CHECKOUT_IP_WINDOW_MS,
+    );
+    if (!ipLimit.allowed) {
+      return { message: tErrors("rateLimited") };
+    }
+
+    const parsedDelivery = deliveryMethodSchema.safeParse(deliveryMethod);
+    const parsedPayment = paymentMethodSchema.safeParse(paymentMethod);
+    if (!parsedDelivery.success || !parsedPayment.success) {
+      return { message: tErrors("invalidData") };
+    }
+    const validDeliveryMethod = parsedDelivery.data;
+    const validPaymentMethod = parsedPayment.data;
+
+    if (!Array.isArray(cartItems) || cartItems.length === 0) {
+      return { message: tErrors("emptyCart") };
+    }
+
+    const parsedCart = checkoutCartSchema.safeParse(cartItems);
+    if (!parsedCart.success) {
+      return { message: tErrors("invalidData") };
+    }
+    const validCartItems = parsedCart.data;
+
+    const CheckoutSchema = createCheckoutSchema(tErrors);
+    const validatedFields = CheckoutSchema.safeParse(
+      Object.fromEntries(formData.entries()),
+    );
+
+    if (!validatedFields.success) {
+      return {
+        errors: validatedFields.error.flatten().fieldErrors,
+        message: tErrors("invalidData"),
+      };
+    }
+
+    const { firstName, lastName, email, phone, city, postalCode, address } =
+      validatedFields.data;
+
+    if (validDeliveryMethod === "courier" && (!address || address.length < 2)) {
+      return {
+        errors: { address: [tErrors("tooShort")] },
+        message: tErrors("invalidData"),
+      };
+    }
+    if (
+      validDeliveryMethod !== "courier" &&
+      (!postalCode || postalCode.length < 1)
+    ) {
+      return {
+        errors: { postalCode: [tErrors("tooShort")] },
+        message: tErrors("invalidData"),
+      };
+    }
+
+    const activeUser = await getVerifiedUser();
+
+    const methodTranslate =
+      validDeliveryMethod === "branch"
+        ? tForm("deliveryBranch")
+        : validDeliveryMethod === "postomat"
+          ? tForm("deliveryPostomat")
+          : tForm("deliveryCourier");
+
+    const finalAddress =
+      validDeliveryMethod === "courier"
+        ? `[${methodTranslate}] ${address}`
+        : `[${methodTranslate}] №${postalCode}`;
+
     const order = await prisma.$transaction(
       async (tx) => {
         const resolvedLines: ResolvedLine[] = [];
@@ -187,9 +208,22 @@ export async function processCheckout(
         for (const item of validCartItems) {
           const variant = await tx.productVariant.findUnique({
             where: { id: item.variantId },
-            include: {
+            select: {
+              id: true,
+              productId: true,
+              size: true,
+              stock: true,
               product: {
-                include: { translations: true },
+                select: {
+                  deletedAt: true,
+                  isArchived: true,
+                  isOnSale: true,
+                  salePrice: true,
+                  price: true,
+                  translations: {
+                    select: { language: true, name: true },
+                  },
+                },
               },
             },
           });
@@ -246,7 +280,7 @@ export async function processCheckout(
             email: email.toLowerCase().trim(),
             phone,
             city,
-            postalCode: postalCode || "",
+            postalCode: validDeliveryMethod === "courier" ? "" : postalCode || "",
             address: finalAddress,
             orderItems: {
               create: resolvedLines.map((line) => ({
@@ -260,6 +294,7 @@ export async function processCheckout(
               })),
             },
           },
+          select: { id: true },
         });
         return { order: createdOrder, resolvedLines };
       },
@@ -321,6 +356,7 @@ export async function processCheckout(
       });
 
       let checkoutUrl: string;
+let createdStripeSessionId: string | null = null;
 
       try {
         const stripeSession = await stripe.checkout.sessions.create({
@@ -328,13 +364,15 @@ export async function processCheckout(
           mode: "payment",
           billing_address_collection: "auto",
           line_items,
-          expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+          expires_at: Math.floor(Date.now() / 1000) + 30 * 60 + 60,
           success_url: `${appUrl}/${locale}/shop/order/${order.order.id}${tokenQuery}`,
           cancel_url: `${appUrl}/${locale}/shop/order/${order.order.id}${tokenQuery}`,
           metadata: {
             orderId: order.order.id,
           },
         });
+
+        createdStripeSessionId = stripeSession.id;
 
         if (!stripeSession.url) {
           throw new Error("Stripe session URL generation failed");
@@ -347,6 +385,17 @@ export async function processCheckout(
 
         checkoutUrl = stripeSession.url;
       } catch (stripeError) {
+        if (createdStripeSessionId) {
+          await stripe.checkout.sessions
+            .expire(createdStripeSessionId)
+            .catch((expireErr) =>
+              console.warn(
+                `[checkout] Failed to expire orphaned Stripe session ${createdStripeSessionId}:`,
+                expireErr,
+              ),
+            );
+        }
+
         await prisma.$transaction(
           async (tx) => {
             const claim = await tx.order.updateMany({
@@ -367,7 +416,7 @@ export async function processCheckout(
             if (claim.count === 0) return;
 
             for (const line of order.resolvedLines) {
-              await tx.productVariant.update({
+              await tx.productVariant.updateMany({
                 where: { id: line.variantId },
                 data: { stock: { increment: line.quantity } },
               });

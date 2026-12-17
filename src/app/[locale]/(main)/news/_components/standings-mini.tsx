@@ -1,6 +1,5 @@
 import { prisma } from "@/lib/prisma";
 import Image from "next/image";
-import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import {
     Card,
@@ -21,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { getLocale, getTranslations } from "next-intl/server";
 import { getTranslation } from "@/lib/utils/get-translation";
 import { TARGET_TEAM_ORIGINAL_NAME } from "@/lib/constants";
+import { Link } from "@/i18n/navigation";
 
 export default async function StandingsMini() {
     const t = await getTranslations("NewsPage.StandingsMini");
@@ -29,8 +29,8 @@ export default async function StandingsMini() {
     const allStandings = await prisma.standing.findMany({
         where: {
             tournamentSeason: {
-                season: { isActive: true },
-                tournament: { slug: "upl" },
+                season: { isActive: true, deletedAt: null },
+                tournament: { slug: "upl", deletedAt: null },
             },
         },
         orderBy: { rank: "asc" },
@@ -56,11 +56,17 @@ export default async function StandingsMini() {
 
     if (allStandings.length === 0) return null;
 
-    const targetIndex = allStandings.findIndex((standing) => {
-        const dictEntry = dictionaries.find(d =>
-            d.originalName === standing.teamName ||
-            d.translations.some(tr => tr.name === standing.teamName)
+    const findDictEntry = (teamName: string) => {
+        const normalized = teamName.trim();
+        return dictionaries.find(
+            (d) =>
+                d.originalName.trim() === normalized ||
+                d.translations.some((tr) => tr.name.trim() === normalized),
         );
+    };
+
+    const targetIndex = allStandings.findIndex((standing) => {
+        const dictEntry = findDictEntry(standing.teamName);
         return dictEntry?.originalName === TARGET_TEAM_ORIGINAL_NAME;
     });
 
@@ -99,10 +105,7 @@ export default async function StandingsMini() {
                     </TableHeader>
                     <TableBody>
                         {displayStandings.map((team) => {
-                            const dictEntry = dictionaries.find(d =>
-                                d.originalName === team.teamName ||
-                                d.translations.some(tr => tr.name === team.teamName)
-                            );
+                            const dictEntry = findDictEntry(team.teamName);
                             const translatedTeamName = getTranslation(dictEntry, locale)?.name || team.teamName;
                             const isTargetTeam = dictEntry?.originalName === TARGET_TEAM_ORIGINAL_NAME;
 

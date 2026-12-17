@@ -69,17 +69,22 @@ export async function checkRateLimit(
   return { allowed: false, retryAfterMs: 1000 };
 }
 
+function normalizeIp(raw: string): string {
+  const first = raw.split(",")[0]?.trim() ?? "";
+  return first.slice(0, 64) || "unknown";
+}
+
 export async function getClientIp(): Promise<string> {
   const h = await headers();
 
   const vercelIp = h.get("x-vercel-forwarded-for");
-  if (vercelIp) return vercelIp.split(",")[0].trim();
+  if (vercelIp) return normalizeIp(vercelIp);
 
   const realIp = h.get("x-real-ip");
-  if (realIp) return realIp.trim();
+  if (realIp) return normalizeIp(realIp);
 
   const forwarded = h.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0].trim();
+  if (forwarded) return normalizeIp(forwarded);
 
   return "unknown";
 }

@@ -37,7 +37,7 @@ export function DictionaryActions({ entry }: DictionaryActionsProps) {
     const [nameEn, setNameEn] = useState(txEn?.name || entry.originalName);
 
     const handleOpenChange = (newOpen: boolean) => {
-        if (!newOpen) {
+        if (newOpen) {
             setErrors({});
             setNameUk(txUk?.name || entry.originalName);
             setNameEn(txEn?.name || entry.originalName);
@@ -55,16 +55,27 @@ export function DictionaryActions({ entry }: DictionaryActionsProps) {
         };
 
         startTransition(async () => {
-            const result = await updateDictionaryEntry(entry.id, boundData, undefined, new FormData());
+            try {
+                const result = await updateDictionaryEntry(
+                    entry.id,
+                    boundData,
+                    undefined,
+                    new FormData(),
+                );
 
-            if (result?.success) {
-                toast.success(result.message);
-                handleOpenChange(false);
-            } else if (result?.errors) {
-                setErrors(result.errors as Record<string, string[]>);
-                toast.error(result.message || "Перевірте правильність заповнення полів");
-            } else {
-                toast.error(result?.message || "Сталася помилка");
+                if (result?.success) {
+                    toast.success(result.message);
+                    setOpen(false);
+                } else if (result?.errors) {
+                    setErrors(result.errors);
+                    toast.error(
+                        result.message || "Перевірте правильність заповнення полів",
+                    );
+                } else {
+                    toast.error(result?.message || "Сталася помилка");
+                }
+            } catch {
+                toast.error("Помилка мережі. Спробуйте ще раз");
             }
         });
     };

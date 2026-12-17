@@ -85,15 +85,23 @@ export const createCheckoutSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) =>
   z.object({
-    firstName: z.string().min(2, t("tooShort")),
-    lastName: z.string().min(2, t("tooShort")),
+    firstName: z
+      .string()
+      .trim()
+      .min(2, t("tooShort"))
+      .max(80, t("invalidData")),
+    lastName: z
+      .string()
+      .trim()
+      .min(2, t("tooShort"))
+      .max(80, t("invalidData")),
     email: zEmail(t("invalidEmail")),
     phone: zPhone(t("invalidPhone")),
-    city: z.string().min(2, t("tooShort")),
-    postalCode: z.string().optional(),
-    address: z.string().optional(),
+    city: z.string().trim().min(2, t("tooShort")).max(100, t("invalidData")),
+    postalCode: z.string().trim().max(32, t("invalidData")).optional(),
+    address: z.string().trim().max(200, t("invalidData")).optional(),
   });
-
+  
 export const createLinkOrderSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) => {
@@ -191,8 +199,16 @@ export const tournamentSchema = z.object({
 });
 
 export const dictionarySchema = z.object({
-  name_uk: z.string().min(1, "Назва українською обов'язкова"),
-  name_en: z.string().min(1, "Назва англійською обов'язкова"),
+  name_uk: z
+    .string()
+    .trim()
+    .min(1, "Назва українською обов'язкова")
+    .max(100, "Назва занадто довга (макс. 100 символів)"),
+  name_en: z
+    .string()
+    .trim()
+    .min(1, "Назва англійською обов'язкова")
+    .max(100, "Назва занадто довга (макс. 100 символів)"),
 });
 
 export const opponentSchema = z.object({
@@ -417,9 +433,9 @@ export const checkoutCartSchema = z
   .max(50);
 
 export const sofascoreSeasonRowSchema = z.object({
-  id: z.number().int(),
-  name: z.string().optional(),
-  year: z.string().trim().min(1),
+  id: z.number().int().positive(),
+  name: z.string().nullish(),
+  year: z.string().trim().min(1).max(32),
 });
 
 export const sofascoreStandingRowSchema = z.object({

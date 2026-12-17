@@ -72,19 +72,20 @@ export default async function HomeStandings({
     };
 
     const processed: ProcessedStandingItem[] = tournament.standings.map((team) => {
+        const normalizedTeamName = team.teamName.trim();
         const dictEntry = dictionaries.find(
             (d) =>
-                d.originalName === team.teamName ||
-                d.translations.some((tr) => tr.name === team.teamName)
+                d.originalName.trim() === normalizedTeamName ||
+                d.translations.some((tr) => tr.name.trim() === normalizedTeamName)
         );
 
         const translatedTeamName =
-            getTranslation(dictEntry, locale)?.name || team.teamName;
+            getTranslation(dictEntry, locale)?.name || normalizedTeamName;
 
         const isTargetTeam = dictEntry
             ? OUR_TEAM_SOFASCORE_IDS.has(dictEntry.sofascoreId) ||
-              dictEntry.originalName === TARGET_TEAM_ORIGINAL_NAME
-            : team.teamName === TARGET_TEAM_ORIGINAL_NAME;
+            dictEntry.originalName.trim() === TARGET_TEAM_ORIGINAL_NAME
+            : normalizedTeamName === TARGET_TEAM_ORIGINAL_NAME;
 
         return {
             ...team,

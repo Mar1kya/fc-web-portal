@@ -56,9 +56,10 @@ export default async function StandingsTable({ standings, dictionaries }: Standi
     };
 
     const processedStandings: ProcessedStandingItem[] = standings.map((team) => {
+        const normalizedTeamName = team.teamName.trim();
         const dictEntry = dictionaries.find(d =>
-            d.originalName === team.teamName ||
-            d.translations.some(tr => tr.name === team.teamName)
+            d.originalName.trim() === normalizedTeamName ||
+            d.translations.some(tr => tr.name.trim() === normalizedTeamName)
         );
 
         const translatedTeamName = getTranslation(dictEntry, locale)?.name || team.teamName;
