@@ -2,11 +2,11 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getTranslation } from "@/lib/utils/get-translation";
 import { getLocale, getTranslations } from "next-intl/server";
-import sanitizeHtml from 'sanitize-html';
 import NewsGrid from "@/components/shared/news-grid";
 import MediaGallery from "@/components/shared/media-gallery";
 import ProfileTabs from "../../_components/profile-tabs";
 import StaffHero from "../_components/staff-hero";
+import { sanitizeRichTextOrNull } from "@/lib/utils/sanitize-rich-text";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
     const { slug } = await params;
@@ -58,8 +58,11 @@ export default async function StaffProfilePage({ params }: { params: Promise<{ s
         include: {
             translations: true,
             mentionedInPosts: {
-                where: { deletedAt: null },
-                include: { translations: true, media: true },
+                where: { deletedAt: null, isPublished: true },
+                include: {
+                    translations: true,
+                    media: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
+                },
                 orderBy: { publishedAt: "desc" }
             },
             media: {
@@ -73,16 +76,7 @@ export default async function StaffProfilePage({ params }: { params: Promise<{ s
     }
 
     const translation = getTranslation(coach, locale);
-    let cleanBio = null;
-    if (translation?.bio) {
-        cleanBio = sanitizeHtml(translation.bio, {
-            allowedTags: sanitizeHtml.defaults.allowedTags.concat(['img']),
-            allowedAttributes: {
-                ...sanitizeHtml.defaults.allowedAttributes,
-                'img': ['src', 'alt', 'width', 'height']
-            }
-        });
-    }
+    const cleanBio = sanitizeRichTextOrNull(translation?.bio);
 
     return (
         <div className="container mx-auto py-8">

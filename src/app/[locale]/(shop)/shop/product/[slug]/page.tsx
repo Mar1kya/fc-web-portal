@@ -7,8 +7,8 @@ import { Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious
 import ProductForm from "../_components/product-form";
 import ProductGallery from "../_components/product-gallery";
 import { ComponentProps } from "react";
-import sanitizeHtml from "sanitize-html";
 import H1 from "@/components/ui/heading";
+import { sanitizeRichTextOrNull } from "@/lib/utils/sanitize-rich-text";
 
 type ExpectedProductType = ComponentProps<typeof ProductCard>["product"];
 
@@ -72,16 +72,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
     const translation = getTranslation(product, locale);
     const productName = translation?.name || product.slug;
 
-    let cleanDescription = null;
-    if (translation?.description) {
-        cleanDescription = sanitizeHtml(translation.description, {
-            allowedTags: sanitizeHtml.defaults.allowedTags.concat(['img']),
-            allowedAttributes: {
-                ...sanitizeHtml.defaults.allowedAttributes,
-                'img': ['src', 'alt', 'width', 'height']
-            }
-        });
-    }
+    const cleanDescription = sanitizeRichTextOrNull(translation?.description);
 
     const relatedProducts = await prisma.product.findMany({
         where: { categoryId: product.categoryId, id: { not: product.id }, isArchived: false, deletedAt: null },
@@ -135,10 +126,14 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
                     />
                     <div className="mt-8 pt-8 border-t border-border">
                         <h3 className="text-lg font-bold uppercase tracking-tight mb-4">{t("description")}</h3>
-                        <div
-                            className="prose prose-stone dark:prose-invert max-w-none text-muted-foreground text-sm leading-relaxed"
-                            dangerouslySetInnerHTML={{ __html: cleanDescription || t("noDescription") }}
-                        />
+                        {cleanDescription ? (
+                            <div
+                                className="prose prose-stone dark:prose-invert max-w-none text-muted-foreground text-sm leading-relaxed"
+                                dangerouslySetInnerHTML={{ __html: cleanDescription }}
+                            />
+                        ) : (
+                            <p className="text-muted-foreground text-sm">{t("noDescription")}</p>
+                        )}
                     </div>
                 </div>
             </div>

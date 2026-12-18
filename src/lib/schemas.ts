@@ -2,6 +2,7 @@ import z from "zod";
 import { zEmail, zPassword, zPhone } from "./utils/validations";
 import {
   ALLOWED_IMAGE_HOSTS,
+  ALLOWED_OPPONENT_LOGO_HOSTS,
   MIN_NAME_LENGTH,
   MIN_PASSWORD_LENGTH,
 } from "./constants";
@@ -14,6 +15,8 @@ import {
   PostType,
   TeamContext,
 } from "../../generated/prisma";
+
+export const entityIdSchema = z.string().trim().min(1).max(128);
 
 export const SignInSchema = z.object({
   email: zEmail(),
@@ -102,6 +105,26 @@ export const createCheckoutSchema = (
     address: z.string().trim().max(200, t("invalidData")).optional(),
   });
 
+const zSafeImageUrl = (message: string) =>
+  z
+    .string()
+    .trim()
+    .max(2048, message)
+    .refine(
+      (val) => {
+        try {
+          const parsed = new URL(val);
+          return (
+            parsed.protocol === "https:" &&
+            ALLOWED_IMAGE_HOSTS.has(parsed.hostname)
+          );
+        } catch {
+          return false;
+        }
+      },
+      { message },
+    );
+
 export const createLinkOrderSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) => {
@@ -114,22 +137,104 @@ export const createLinkOrderSchema = (
   });
 };
 
-export const createPostSchema = z.object({
-  title_uk: z.string().min(3, "Заголовок має містити мінімум 3 символи"),
-  description_uk: z.string().optional(),
-  content_uk: z.string().min(10, "Текст новини занадто короткий"),
-  title_en: z.string().optional(),
-  description_en: z.string().optional(),
-  content_en: z.string().optional(),
-  type: z.nativeEnum(PostType),
-  teamContext: z.nativeEnum(TeamContext),
-  isPublished: z.boolean().default(true),
-  publishedAt: z.date().optional(),
-  mentionedPlayers: z.array(z.string()).optional(),
-  mentionedCoaches: z.array(z.string()).optional(),
-  relatedMatches: z.array(z.string()).optional(),
-  mediaUrls: z.array(z.string()).optional(),
-});
+const extractVisibleText = (html: string) =>
+  html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/ /gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const zUniqueIdList = (max: number, message: string) =>
+  z
+    .array(entityIdSchema)
+    .max(max, message)
+    .optional()
+    .transform((ids) => (ids ? [...new Set(ids)] : []));
+
+export const createPostSchema = z
+  .object({
+    title_uk: z
+      .string()
+      .trim()
+      .min(3, "Заголовок має містити мінімум 3 символи")
+      .max(200, "Заголовок занадто довгий (макс. 200 символів)"),
+    description_uk: z
+      .string()
+      .trim()
+      .max(500, "Короткий опис занадто довгий (макс. 500 символів)")
+      .optional()
+      .nullable()
+      .transform((val) => (val && val.length > 0 ? val : null)),
+    content_uk: z
+      .string()
+      .trim()
+      .min(10, "Текст новини занадто короткий")
+      .max(100_000, "Текст новини занадто довгий"),
+    title_en: z
+      .string()
+      .trim()
+      .max(200, "Англійський заголовок занадто довгий (макс. 200 символів)")
+      .optional()
+      .nullable()
+      .transform((val) => (val && val.length > 0 ? val : null)),
+    description_en: z
+      .string()
+      .trim()
+      .max(500, "Англійський опис занадто довгий (макс. 500 символів)")
+      .optional()
+      .nullable()
+      .transform((val) => (val && val.length > 0 ? val : null)),
+    content_en: z
+      .string()
+      .trim()
+      .max(100_000, "Англійський текст занадто довгий")
+      .optional()
+      .nullable()
+      .transform((val) =>
+        val && extractVisibleText(val).length > 0 ? val : null,
+      ),
+    type: z.nativeEnum(PostType),
+    teamContext: z.nativeEnum(TeamContext),
+    isPublished: z.boolean().default(true),
+    publishedAt: z.date().optional(),
+    mentionedPlayers: zUniqueIdList(50, "Максимум 50 гравців у зв'язках"),
+    mentionedCoaches: zUniqueIdList(20, "Максимум 20 тренерів у зв'язках"),
+    relatedMatches: zUniqueIdList(20, "Максимум 20 матчів у зв'язках"),
+    mediaUrls: z
+      .array(zSafeImageUrl("Некоректне посилання на зображення"))
+      .max(4, "Максимум 4 зображення")
+      .optional()
+      .transform((urls) => (urls ? [...new Set(urls)] : [])),
+  })
+  .superRefine((data, ctx) => {
+    if (extractVisibleText(data.content_uk).length < 10) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["content_uk"],
+        message: "Текст новини має містити мінімум 10 символів",
+      });
+    }
+
+    const hasAnyEn = Boolean(
+      data.title_en || data.description_en || data.content_en,
+    );
+    if (hasAnyEn) {
+      if (!data.title_en || data.title_en.length < 3) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["title_en"],
+          message: "Для англійської версії введіть заголовок (мін. 3 символи)",
+        });
+      }
+      if (!data.content_en || extractVisibleText(data.content_en).length < 10) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["content_en"],
+          message: "Для англійської версії введіть текст (мін. 10 символів)",
+        });
+      }
+    }
+  });
 
 export const createPlayerSchema = z.object({
   name_uk: z.string().min(2, "Ім'я обов'язкове"),
@@ -211,23 +316,7 @@ export const dictionarySchema = z.object({
     .max(100, "Назва занадто довга (макс. 100 символів)"),
 });
 
-export const opponentSchema = z.object({
-  name_uk: z.string().min(1, "Назва українською обов'язкова"),
-  name_en: z.string().min(1, "Назва англійською обов'язкова"),
-  sofascoreId: z.number().nullable().optional(),
-  logoUrl: z.string().nullable().optional(),
-});
-
-const zOptionalTrimmedString = (max: number, message: string) =>
-  z
-    .string()
-    .trim()
-    .max(max, message)
-    .optional()
-    .nullable()
-    .transform((val) => (val && val.length > 0 ? val : null));
-
-const zOptionalHttpsUrl = (message: string) =>
+const zOptionalOpponentLogoUrl = (message: string) =>
   z
     .string()
     .trim()
@@ -238,7 +327,10 @@ const zOptionalHttpsUrl = (message: string) =>
       if (!val) return null;
       try {
         const parsed = new URL(val);
-        if (parsed.protocol !== "https:") {
+        if (
+          parsed.protocol !== "https:" ||
+          !ALLOWED_OPPONENT_LOGO_HOSTS.has(parsed.hostname)
+        ) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, message });
           return z.NEVER;
         }
@@ -248,7 +340,6 @@ const zOptionalHttpsUrl = (message: string) =>
         return z.NEVER;
       }
     });
-
 const zOptionalInt = (min: number, max: number, message: string) =>
   z
     .union([z.number(), z.string()])
@@ -293,6 +384,55 @@ const zSafeMatchDate = (requiredMsg: string, invalidMsg: string) =>
     return date;
   });
 
+export const opponentSchema = z.object({
+  name_uk: z
+    .string()
+    .trim()
+    .min(1, "Назва українською обов'язкова")
+    .max(100, "Назва занадто довга (макс. 100 символів)"),
+  name_en: z
+    .string()
+    .trim()
+    .min(1, "Назва англійською обов'язкова")
+    .max(100, "Англійська назва занадто довга (макс. 100 символів)"),
+  sofascoreId: zOptionalInt(
+    1,
+    2_147_483_647,
+    "SofaScore ID має бути додатним цілим числом",
+  ),
+  logoUrl: zOptionalOpponentLogoUrl("Некоректне посилання на логотип"),
+});
+
+const zOptionalTrimmedString = (max: number, message: string) =>
+  z
+    .string()
+    .trim()
+    .max(max, message)
+    .optional()
+    .nullable()
+    .transform((val) => (val && val.length > 0 ? val : null));
+
+const zOptionalHttpsUrl = (message: string) =>
+  z
+    .string()
+    .trim()
+    .max(2048, message)
+    .optional()
+    .nullable()
+    .transform((val, ctx) => {
+      if (!val) return null;
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol !== "https:") {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+          return z.NEVER;
+        }
+        return val;
+      } catch {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+        return z.NEVER;
+      }
+    });
 export const createManualMatchSchema = z.object({
   seasonId: z.string().trim().min(1, "Оберіть сезон").max(64),
   tournamentId: z.string().trim().min(1, "Оберіть турнір").max(64),
@@ -365,26 +505,6 @@ export const updateMatchSchema = z.object({
     .max(100, "Максимум 100 подій у матчі")
     .optional(),
 });
-
-const zSafeImageUrl = (message: string) =>
-  z
-    .string()
-    .trim()
-    .max(2048, message)
-    .refine(
-      (val) => {
-        try {
-          const parsed = new URL(val);
-          return (
-            parsed.protocol === "https:" &&
-            ALLOWED_IMAGE_HOSTS.has(parsed.hostname)
-          );
-        } catch {
-          return false;
-        }
-      },
-      { message },
-    );
 
 export const createGallerySchema = z.object({
   title_uk: z.string().min(1, "Введіть назву галереї українською"),
@@ -511,8 +631,6 @@ export const manualOrderStatusSchema = z.enum([
 ]);
 
 export const isPaidSchema = z.boolean();
-
-export const entityIdSchema = z.string().trim().min(1).max(128);
 
 export const standingsSyncInputSchema = z.object({
   teamContext: teamContextSchema.optional(),

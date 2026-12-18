@@ -40,7 +40,7 @@ export default async function EditNewsPage({ params }: { params: Promise<{ id: s
                     { relatedPosts: { some: { id } } }
                 ]
             },
-            orderBy: { date: "desc" },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             include: {
                 opponent: { include: { translations: true } },
                 season: true

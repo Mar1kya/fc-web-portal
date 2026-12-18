@@ -7,17 +7,20 @@ import { Separator } from "@/components/ui/separator";
 import { CalendarIcon, Newspaper, ArrowLeft } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import NewsCard from "../_components/news-card";
-import sanitizeHtml from 'sanitize-html';
 import H1 from "@/components/ui/heading";
 import NewsCoverImage from "./_components/news-cover-image";
 import { getUserTimeZone } from "@/lib/utils/get-user-timezone";
+import { sanitizeRichText } from "@/lib/utils/sanitize-rich-text";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
     const { slug } = await params;
     const locale = await getLocale();
     const post = await prisma.post.findUnique({
-        where: { slug, isPublished: true },
-        include: { translations: true, media: { take: 1 } }
+        where: { slug, isPublished: true, deletedAt: null },
+        include: {
+            translations: true,
+            media: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1 },
+        }
     });
 
     if (!post) return {};
@@ -57,10 +60,10 @@ export default async function SingleNewsPage({ params }: { params: Promise<{ slu
     const tEnums = await getTranslations("Enums");
 
     const post = await prisma.post.findUnique({
-        where: { slug, isPublished: true },
+        where: { slug, isPublished: true, deletedAt: null },
         include: {
             translations: true,
-            media: true
+            media: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
         }
     });
 
@@ -70,13 +73,7 @@ export default async function SingleNewsPage({ params }: { params: Promise<{ slu
 
     const translatedPost = getTranslation(post, locale);
     if (!translatedPost) notFound();
-    const cleanContent = sanitizeHtml(translatedPost.content, {
-        allowedTags: sanitizeHtml.defaults.allowedTags.concat(['img']),
-        allowedAttributes: {
-            ...sanitizeHtml.defaults.allowedAttributes,
-            'img': ['src', 'alt', 'width', 'height']
-        }
-    });
+    const cleanContent = sanitizeRichText(translatedPost.content);
 
     const otherNews = await prisma.post.findMany({
         where: {
@@ -87,7 +84,10 @@ export default async function SingleNewsPage({ params }: { params: Promise<{ slu
         },
         orderBy: { publishedAt: 'desc' },
         take: 3,
-        include: { translations: true, media: true }
+        include: {
+            translations: true,
+            media: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1 },
+        }
     });
 
     const formattedDate = new Intl.DateTimeFormat(locale, {

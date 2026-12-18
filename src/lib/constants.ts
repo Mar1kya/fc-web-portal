@@ -287,6 +287,14 @@ export const ALLOWED_IMAGE_HOSTS = new Set([
   "img.youtube.com",
 ]);
 
+export const ALLOWED_OPPONENT_LOGO_HOSTS = new Set([
+  "utfs.io",
+  "uploadthing.com",
+  "buinwmypxz.ufs.sh",
+  "img.sofascore.com",
+  "api.sofascore.app",
+]);
+
 export const MAX_SLUG_BASE_LENGTH = 80;
 
 export const DELETE_BATCH_SIZE = 100;

@@ -187,6 +187,7 @@ export function EditNewsForm({ post, players, coaches, matches }: EditNewsFormPr
                                 className="text-lg"
                                 disabled={isPending}
                             />
+                            {state?.errors?.title_en && <p className="text-red-500 text-sm">{state.errors.title_en[0]}</p>}
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="description_en" className="font-semibold">Короткий опис (Англійською)</Label>
@@ -203,6 +204,7 @@ export function EditNewsForm({ post, players, coaches, matches }: EditNewsFormPr
                         <div className="space-y-2 pt-2">
                             <Label className="text-base font-semibold">Основний текст (Англійською)</Label>
                             <RichTextEditor value={contentEn} onChange={setContentEn} disabled={isPending} />
+                            {state?.errors?.content_en && <p className="text-red-500 text-sm">{state.errors.content_en[0]}</p>}
                         </div>
                     </TabsContent>
                 </Tabs>
@@ -213,6 +215,9 @@ export function EditNewsForm({ post, players, coaches, matches }: EditNewsFormPr
                             <CardDescription>Обкладинка та додаткові фотографії.</CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-4">
+                            {state?.errors?.mediaUrls && (
+                                <p className="text-red-500 text-sm">{state.errors.mediaUrls[0]}</p>
+                            )}
                             {mediaUrls.length > 0 && (
                                 <div className="grid grid-cols-2 gap-3">
                                     {mediaUrls.map((url, idx) => {
