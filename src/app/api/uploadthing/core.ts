@@ -1,23 +1,36 @@
 import { createUploadthing, type FileRouter } from "uploadthing/next";
 import { UploadThingError } from "uploadthing/server";
-import { auth } from "@/auth";
+import { getVerifiedAdmin, getVerifiedUser } from "@/lib/dal";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { PROFILE_UPLOAD_LIMIT, PROFILE_UPLOAD_WINDOW_MS } from "@/lib/constants";
 
 const f = createUploadthing();
 
+
 const handleAuthAdmin = async () => {
-  const session = await auth();
-  if (!session?.user) throw new UploadThingError("Unauthorized");
-  if (session.user.role !== "ADMIN")
+  const admin = await getVerifiedAdmin();
+  if (!admin) {
     throw new UploadThingError("Forbidden: Admins only");
-  return { userId: session.user.id };
+  }
+  return { userId: admin.id };
 };
 
 export const ourFileRouter = {
   profileImage: f({ image: { maxFileSize: "4MB", maxFileCount: 1 } })
     .middleware(async () => {
-      const session = await auth();
-      if (!session?.user) throw new UploadThingError("Unauthorized");
-      return { userId: session.user.id || session.user.email };
+      const user = await getVerifiedUser();
+      if (!user) throw new UploadThingError("Unauthorized");
+
+      const limit = await checkRateLimit(
+        `upload:profile:${user.id}`,
+        PROFILE_UPLOAD_LIMIT,
+        PROFILE_UPLOAD_WINDOW_MS,
+      );
+      if (!limit.allowed) {
+        throw new UploadThingError("Too many upload requests");
+      }
+
+      return { userId: user.id };
     })
     .onUploadComplete(async ({ metadata, file }) => {
       return { uploadedBy: metadata.userId, url: file.url };

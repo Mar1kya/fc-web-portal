@@ -1,4 +1,5 @@
 import slugify from "slugify";
+import { MAX_SLUG_BASE_LENGTH } from "../constants";
 
 const createBaseSlug = (text: string) => {
   return slugify(text, {
@@ -6,16 +7,22 @@ const createBaseSlug = (text: string) => {
     strict: true,
     trim: true,
     locale: "uk",
-  });
+  })
+    .slice(0, MAX_SLUG_BASE_LENGTH)
+    .replace(/-+$/, "");
 };
 
+function createUniqueSuffix(): string {
+  return `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
+}
+
 export function generateSlug(text: string): string {
-  const baseSlug = createBaseSlug(text);
-  return `${baseSlug}-${Date.now().toString(36)}`;
+  const baseSlug = createBaseSlug(text) || "item";
+  return `${baseSlug}-${createUniqueSuffix()}`;
 }
 
 export function generatePlayerSlug(name: string, number: number): string {
-  const baseSlug = createBaseSlug(name);
+  const baseSlug = createBaseSlug(name) || "player";
   return `${baseSlug}-${number}`;
 }
 
@@ -31,8 +38,6 @@ export function generateGallerySlug(
     textToSlugify = titleUk;
   }
 
-  const baseSlug = createBaseSlug(textToSlugify);
-  const finalBase = baseSlug || "gallery";
-
-  return `${finalBase}-${Date.now().toString(36)}`;
+  const finalBase = createBaseSlug(textToSlugify) || "gallery";
+  return `${finalBase}-${createUniqueSuffix()}`;
 }

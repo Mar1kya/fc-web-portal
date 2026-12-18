@@ -1,6 +1,10 @@
 import z from "zod";
 import { zEmail, zPassword, zPhone } from "./utils/validations";
-import { MIN_NAME_LENGTH, MIN_PASSWORD_LENGTH } from "./constants";
+import {
+  ALLOWED_IMAGE_HOSTS,
+  MIN_NAME_LENGTH,
+  MIN_PASSWORD_LENGTH,
+} from "./constants";
 import {
   Demographic,
   EventType,
@@ -90,18 +94,14 @@ export const createCheckoutSchema = (
       .trim()
       .min(2, t("tooShort"))
       .max(80, t("invalidData")),
-    lastName: z
-      .string()
-      .trim()
-      .min(2, t("tooShort"))
-      .max(80, t("invalidData")),
+    lastName: z.string().trim().min(2, t("tooShort")).max(80, t("invalidData")),
     email: zEmail(t("invalidEmail")),
     phone: zPhone(t("invalidPhone")),
     city: z.string().trim().min(2, t("tooShort")).max(100, t("invalidData")),
     postalCode: z.string().trim().max(32, t("invalidData")).optional(),
     address: z.string().trim().max(200, t("invalidData")).optional(),
   });
-  
+
 export const createLinkOrderSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) => {
@@ -218,72 +218,180 @@ export const opponentSchema = z.object({
   logoUrl: z.string().nullable().optional(),
 });
 
+const zOptionalTrimmedString = (max: number, message: string) =>
+  z
+    .string()
+    .trim()
+    .max(max, message)
+    .optional()
+    .nullable()
+    .transform((val) => (val && val.length > 0 ? val : null));
+
+const zOptionalHttpsUrl = (message: string) =>
+  z
+    .string()
+    .trim()
+    .max(2048, message)
+    .optional()
+    .nullable()
+    .transform((val, ctx) => {
+      if (!val) return null;
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol !== "https:") {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+          return z.NEVER;
+        }
+        return val;
+      } catch {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+        return z.NEVER;
+      }
+    });
+
+const zOptionalInt = (min: number, max: number, message: string) =>
+  z
+    .union([z.number(), z.string()])
+    .nullable()
+    .optional()
+    .transform((val, ctx) => {
+      if (val === undefined || val === null) return null;
+      let num: number;
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (trimmed === "") return null;
+        if (!/^-?\d+$/.test(trimmed)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+          return z.NEVER;
+        }
+        num = Number(trimmed);
+      } else {
+        num = val;
+      }
+      if (!Number.isInteger(num) || num < min || num > max) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+        return z.NEVER;
+      }
+      return num;
+    });
+
+const zSafeMatchDate = (requiredMsg: string, invalidMsg: string) =>
+  z.union([z.date(), z.string().trim()]).transform((val, ctx) => {
+    if (val === "") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: requiredMsg });
+      return z.NEVER;
+    }
+    const date = val instanceof Date ? val : new Date(val);
+    if (
+      Number.isNaN(date.getTime()) ||
+      date.getUTCFullYear() < 1900 ||
+      date.getUTCFullYear() > 2100
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.invalid_date, message: invalidMsg });
+      return z.NEVER;
+    }
+    return date;
+  });
+
 export const createManualMatchSchema = z.object({
-  seasonId: z.string().min(1, "Оберіть сезон"),
-  tournamentId: z.string().min(1, "Оберіть турнір"),
-  opponentId: z.string().min(1, "Оберіть суперника"),
-  date: z.date({ required_error: "Вкажіть дату матчу" }),
+  seasonId: z.string().trim().min(1, "Оберіть сезон").max(64),
+  tournamentId: z.string().trim().min(1, "Оберіть турнір").max(64),
+  opponentId: z.string().trim().min(1, "Оберіть суперника").max(64),
+  date: zSafeMatchDate("Вкажіть дату матчу", "Невірна дата"),
   isHomeGame: z.boolean(),
   teamContext: z.nativeEnum(TeamContext),
-  stadium: z.string().optional(),
-  homeCoachName: z.string().optional(),
-  awayCoachName: z.string().optional(),
-  round: z.coerce.number().optional(),
+  stadium: zOptionalTrimmedString(120, "Назва стадіону занадто довга"),
+  homeCoachName: zOptionalTrimmedString(120, "Ім'я тренера занадто довге"),
+  awayCoachName: zOptionalTrimmedString(120, "Ім'я тренера занадто довге"),
+  round: zOptionalInt(1, 100, "Тур має бути цілим числом від 1 до 100"),
 });
 
 const lineupSchema = z.object({
-  playerId: z.string(),
+  playerId: z.string().trim().min(1, "Оберіть гравця").max(64),
   isStarter: z.boolean().default(false),
   played: z.boolean().default(false),
 });
 
 const eventSchema = z.object({
   type: z.nativeEnum(EventType),
-  minute: z.number().min(1).max(130),
-  playerId: z.string().optional().nullable(),
-  customPlayerName: z.string().optional().nullable(),
+  minute: z
+    .number()
+    .int("Хвилина має бути цілим числом")
+    .min(1, "Хвилина має бути від 1")
+    .max(150, "Хвилина має бути не більше 150"),
+  playerId: z
+    .string()
+    .trim()
+    .max(64)
+    .optional()
+    .nullable()
+    .transform((val) => (val && val.length > 0 ? val : null)),
+  customPlayerName: z
+    .string()
+    .trim()
+    .max(100, "Ім'я гравця занадто довге")
+    .optional()
+    .nullable()
+    .transform((val) => (val && val.length > 0 ? val : null)),
   isOpponent: z.boolean().default(false),
 });
 
 export const updateMatchSchema = z.object({
-  seasonId: z.string().min(1, "Оберіть сезон"),
-  tournamentId: z.string().min(1, "Оберіть турнір"),
-  opponentId: z.string().min(1, "Оберіть суперника"),
-  date: z.coerce.date({
-    required_error: "Вкажіть дату матчу",
-    invalid_type_error: "Невірна дата",
-  }),
+  seasonId: z.string().trim().min(1, "Оберіть сезон").max(64),
+  tournamentId: z.string().trim().min(1, "Оберіть турнір").max(64),
+  opponentId: z.string().trim().min(1, "Оберіть суперника").max(64),
+  date: zSafeMatchDate("Вкажіть дату матчу", "Невірна дата"),
   isHomeGame: z.boolean(),
   teamContext: z.nativeEnum(TeamContext),
   status: z.nativeEnum(MatchStatus),
-  round: z.coerce.number().optional().nullable(),
-  homeScore: z.coerce.number().optional().nullable(),
-  awayScore: z.coerce.number().optional().nullable(),
-  stadium: z.string().optional().nullable(),
-  homeCoachName: z.string().optional().nullable(),
-  awayCoachName: z.string().optional().nullable(),
-  highlightsUrl: z
-    .string()
-    .url("Невірний формат URL")
-    .optional()
-    .nullable()
-    .or(z.literal("")),
-  postMatchUrl: z
-    .string()
-    .url("Невірний формат URL")
-    .optional()
-    .nullable()
-    .or(z.literal("")),
-  emeraldGangLineup: z.array(lineupSchema).optional(),
-  events: z.array(eventSchema).optional(),
+  round: zOptionalInt(1, 100, "Тур має бути цілим числом від 1 до 100"),
+  homeScore: zOptionalInt(0, 99, "Рахунок має бути цілим числом від 0 до 99"),
+  awayScore: zOptionalInt(0, 99, "Рахунок має бути цілим числом від 0 до 99"),
+  stadium: zOptionalTrimmedString(120, "Назва стадіону занадто довга"),
+  homeCoachName: zOptionalTrimmedString(120, "Ім'я тренера занадто довге"),
+  awayCoachName: zOptionalTrimmedString(120, "Ім'я тренера занадто довге"),
+  highlightsUrl: zOptionalHttpsUrl("Вкажіть коректне HTTPS-посилання"),
+  postMatchUrl: zOptionalHttpsUrl("Вкажіть коректне HTTPS-посилання"),
+  emeraldGangLineup: z
+    .array(lineupSchema)
+    .max(40, "Максимум 40 гравців у заявці")
+    .refine(
+      (items) => new Set(items.map((p) => p.playerId)).size === items.length,
+      "Один гравець не може бути доданий до складу двічі",
+    )
+    .optional(),
+  events: z
+    .array(eventSchema)
+    .max(100, "Максимум 100 подій у матчі")
+    .optional(),
 });
+
+const zSafeImageUrl = (message: string) =>
+  z
+    .string()
+    .trim()
+    .max(2048, message)
+    .refine(
+      (val) => {
+        try {
+          const parsed = new URL(val);
+          return (
+            parsed.protocol === "https:" &&
+            ALLOWED_IMAGE_HOSTS.has(parsed.hostname)
+          );
+        } catch {
+          return false;
+        }
+      },
+      { message },
+    );
 
 export const createGallerySchema = z.object({
   title_uk: z.string().min(1, "Введіть назву галереї українською"),
   title_en: z.string().optional(),
-  coverUrl: z.string().url("Некоректне посилання на обкладинку"),
+  coverUrl: zSafeImageUrl("Некоректне посилання на обкладинку"),
   mediaUrls: z
-    .array(z.string().url("Некоректне посилання на медіа"))
+    .array(zSafeImageUrl("Некоректне посилання на медіа"))
     .min(1, "Додайте хоча б одне фото/відео"),
   matchId: z.string().optional().nullable(),
   publishedAt: z.coerce.date().optional(),

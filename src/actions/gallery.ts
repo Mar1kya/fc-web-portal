@@ -1,12 +1,14 @@
 "use server";
 
-import { auth } from "@/auth";
 import { revalidatePath } from "next/cache";
-import { LOCALES } from "@/lib/constants";
-import { prisma } from "@/lib/prisma";
-import { createGallerySchema } from "@/lib/schemas";
 import { z } from "zod";
+import { LOCALES } from "@/lib/constants";
+import { getVerifiedAdmin } from "@/lib/dal";
+import { prisma } from "@/lib/prisma";
+import { createGallerySchema, entityIdSchema } from "@/lib/schemas";
+import { deleteUploadThingFilesByUrls } from "@/lib/uploadthing-server";
 import { generateGallerySlug } from "@/lib/utils/slugify";
+import { Prisma } from "../../generated/prisma";
 
 function revalidateGalleryPaths(slug?: string, matchSlug?: string) {
   LOCALES.forEach((locale) => {
@@ -22,6 +24,7 @@ function revalidateGalleryPaths(slug?: string, matchSlug?: string) {
     }
   });
 }
+
 export type BoundGalleryData = z.input<typeof createGallerySchema>;
 
 export type GalleryFormState = {
@@ -37,7 +40,7 @@ export type GalleryFormState = {
   success?: boolean;
 };
 
-async function getGalleryWithMatch(id: string) {
+async function getGalleryMeta(id: string) {
   return prisma.gallery.findUnique({
     where: { id },
     select: {
@@ -50,135 +53,258 @@ async function getGalleryWithMatch(id: string) {
   });
 }
 
+async function findOrphanedGalleryUrls(
+  tx: Prisma.TransactionClient,
+  candidateUrls: string[],
+): Promise<string[]> {
+  const uniqueUrls = [...new Set(candidateUrls.filter(Boolean))];
+  if (uniqueUrls.length === 0) return [];
+
+  const [remainingMedia, remainingCovers] = await Promise.all([
+    tx.media.findMany({
+      where: { url: { in: uniqueUrls } },
+      select: { url: true },
+    }),
+    tx.gallery.findMany({
+      where: { coverUrl: { in: uniqueUrls } },
+      select: { coverUrl: true },
+    }),
+  ]);
+
+  const stillUsed = new Set([
+    ...remainingMedia.map((m) => m.url),
+    ...remainingCovers.map((g) => g.coverUrl),
+  ]);
+
+  return uniqueUrls.filter((url) => !stillUsed.has(url));
+}
+
 export async function softDeleteGallery(id: string) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
+  if (!(await getVerifiedAdmin())) {
     return { success: false, message: "Немає прав" };
   }
 
-  try {
-    const gallery = await getGalleryWithMatch(id);
+  const parsedId = entityIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return { success: false, message: "Некоректний ідентифікатор галереї" };
+  }
 
-    await prisma.gallery.update({
-      where: { id },
+  const validId = parsedId.data;
+
+  try {
+    const gallery = await getGalleryMeta(validId);
+
+    const archived = await prisma.gallery.updateMany({
+      where: { id: validId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
 
+    if (archived.count === 0) {
+      return {
+        success: false,
+        message: "Галерею не знайдено або вона вже в кошику",
+      };
+    }
+
     revalidateGalleryPaths(gallery?.slug, gallery?.match?.slug);
     return { success: true, message: "Галерею переміщено в кошик" };
-  } catch {
+  } catch (error) {
+    console.error("[gallery] softDeleteGallery failed:", error);
     return { success: false, message: "Помилка архівації галереї" };
   }
 }
 
 export async function restoreGallery(id: string) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
+  if (!(await getVerifiedAdmin())) {
     return { success: false, message: "Немає прав" };
   }
 
-  try {
-    const gallery = await getGalleryWithMatch(id);
+  const parsedId = entityIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return { success: false, message: "Некоректний ідентифікатор галереї" };
+  }
 
-    await prisma.gallery.update({
-      where: { id },
+  const validId = parsedId.data;
+
+  try {
+    const gallery = await getGalleryMeta(validId);
+
+    const restored = await prisma.gallery.updateMany({
+      where: { id: validId, deletedAt: { not: null } },
       data: { deletedAt: null },
     });
 
+    if (restored.count === 0) {
+      return {
+        success: false,
+        message: "Галерею не знайдено або вона вже активна",
+      };
+    }
+
     revalidateGalleryPaths(gallery?.slug, gallery?.match?.slug);
     return { success: true, message: "Галерею успішно відновлено!" };
-  } catch {
+  } catch (error) {
+    console.error("[gallery] restoreGallery failed:", error);
     return { success: false, message: "Помилка відновлення галереї" };
   }
 }
 
 export async function hardDeleteGallery(id: string) {
-  const session = await auth();
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
+  if (!(await getVerifiedAdmin())) {
     return { success: false, message: "Немає прав" };
   }
 
+  const parsedId = entityIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return { success: false, message: "Некоректний ідентифікатор галереї" };
+  }
+
+  const validId = parsedId.data;
+
   try {
-    const gallery = await getGalleryWithMatch(id);
+    const txResult = await prisma.$transaction(
+      async (tx) => {
+        const gallery = await tx.gallery.findUnique({
+          where: { id: validId },
+          select: {
+            slug: true,
+            coverUrl: true,
+            deletedAt: true,
+            match: { select: { slug: true } },
+            media: { select: { id: true, url: true } },
+          },
+        });
 
-    await prisma.gallery.delete({
-      where: { id },
-    });
+        if (!gallery || !gallery.deletedAt) {
+          return { status: "not_archived" as const };
+        }
 
-    revalidateGalleryPaths(gallery?.slug, gallery?.match?.slug);
+        const deleted = await tx.gallery.deleteMany({
+          where: { id: validId, deletedAt: { not: null } },
+        });
+
+        if (deleted.count === 0) {
+          return { status: "not_archived" as const };
+        }
+
+        const mediaIds = gallery.media.map((m) => m.id);
+        if (mediaIds.length > 0) {
+          await tx.media.deleteMany({
+            where: {
+              id: { in: mediaIds },
+              galleries: { none: {} },
+              posts: { none: {} },
+              players: { none: {} },
+              coaches: { none: {} },
+              products: { none: {} },
+            },
+          });
+        }
+
+        const orphanedUrls = await findOrphanedGalleryUrls(tx, [
+          gallery.coverUrl,
+          ...gallery.media.map((m) => m.url),
+        ]);
+
+        return {
+          status: "deleted" as const,
+          slug: gallery.slug,
+          matchSlug: gallery.match?.slug,
+          orphanedUrls,
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    if (txResult.status === "not_archived") {
+      return {
+        success: false,
+        message: "Галерею не знайдено або вона не знаходиться в кошику",
+      };
+    }
+
+    await deleteUploadThingFilesByUrls(txResult.orphanedUrls);
+    revalidateGalleryPaths(txResult.slug, txResult.matchSlug);
+
     return {
       success: true,
       message: "Галерею остаточно видалено з бази даних!",
     };
   } catch (error) {
-    console.error("Hard delete gallery error:", error);
+    console.error("[gallery] hardDeleteGallery failed:", error);
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2034"
+    ) {
+      return {
+        success: false,
+        message: "Конфлікт одночасного оновлення. Спробуйте ще раз.",
+      };
+    }
     return { success: false, message: "Помилка при остаточному видаленні." };
   }
 }
+
 export async function createGallery(
   boundData: BoundGalleryData,
   _prevState: GalleryFormState | undefined,
   _formData: FormData,
 ): Promise<GalleryFormState | undefined> {
-  const session = await auth();
+  if (!(await getVerifiedAdmin())) {
+    return { success: false, message: "Немає прав для виконання цієї дії" };
+  }
 
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
-    return { message: "Немає прав для виконання цієї дії" };
+  const validatedFields = createGallerySchema.safeParse(boundData);
+  if (!validatedFields.success) {
+    return {
+      success: false,
+      errors: validatedFields.error.flatten().fieldErrors,
+      message: "Перевірте правильність заповнення полів",
+    };
+  }
+
+  const data = validatedFields.data;
+  const slug = generateGallerySlug(data.title_en, data.title_uk);
+
+  const translations = [{ language: "uk", title: data.title_uk }];
+  if (data.title_en) {
+    translations.push({ language: "en", title: data.title_en });
   }
 
   try {
-    const validatedFields = createGallerySchema.safeParse(boundData);
-
-    if (!validatedFields.success) {
-      const flattened = validatedFields.error.flatten();
-      return {
-        errors: flattened.fieldErrors,
-        message: "Перевірте правильність заповнення полів",
-      };
-    }
-
-    const data = validatedFields.data;
-    const slug = generateGallerySlug(data.title_en, data.title_uk);
-
-    const translations = [
-      {
-        language: "uk",
-        title: data.title_uk,
-      },
-    ];
-
-    if (data.title_en && data.title_en.trim() !== "") {
-      translations.push({
-        language: "en",
-        title: data.title_en.trim(),
-      });
-    }
-
-    let matchSlug: string | undefined = undefined;
+    let matchSlug: string | undefined;
     if (data.matchId) {
-      const match = await prisma.match.findUnique({
-        where: { id: data.matchId },
+      const match = await prisma.match.findFirst({
+        where: { id: data.matchId, deletedAt: null },
         select: { slug: true },
       });
-      if (match) matchSlug = match.slug;
+      if (!match) {
+        return {
+          success: false,
+          errors: { matchId: ["Обраний матч не знайдено або його видалено"] },
+          message: "Перевірте правильність заповнення полів",
+        };
+      }
+      matchSlug = match.slug;
     }
 
     await prisma.gallery.create({
       data: {
         slug,
         coverUrl: data.coverUrl,
-        matchId: data.matchId || null,
-        publishedAt: data.publishedAt || new Date(),
+        matchId: data.matchId ?? null,
+        publishedAt: data.publishedAt ?? new Date(),
         translations: {
           create: translations,
         },
         media: {
-          create: data.mediaUrls.map((url: string) => ({
+          create: data.mediaUrls.map((url) => ({
             url,
             type: "IMAGE",
           })),
         },
       },
+      select: { id: true },
     });
 
     revalidateGalleryPaths(slug, matchSlug);
@@ -188,94 +314,212 @@ export async function createGallery(
       message: "Галерею успішно створено!",
     };
   } catch (error) {
-    console.error("Error creating gallery:", error);
+    console.error("[gallery] createGallery failed:", error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === "P2002") {
+        return {
+          success: false,
+          message: "Конфлікт унікальності слага. Спробуйте ще раз.",
+        };
+      }
+      if (error.code === "P2003") {
+        return {
+          success: false,
+          errors: { matchId: ["Обраний матч не знайдено"] },
+          message: "Перевірте правильність заповнення полів",
+        };
+      }
+    }
     return {
+      success: false,
       message: "Сталася помилка при створенні галереї",
     };
   }
 }
+
 export async function updateGallery(
   id: string,
   boundData: BoundGalleryData,
   _prevState: GalleryFormState | undefined,
   _formData: FormData,
 ): Promise<GalleryFormState | undefined> {
-  const session = await auth();
-
-  if (!session?.user?.email || session.user.role !== "ADMIN") {
-    return { message: "Немає прав для виконання цієї дії" };
+  if (!(await getVerifiedAdmin())) {
+    return { success: false, message: "Немає прав для виконання цієї дії" };
   }
 
-  try {
-    const validatedFields = createGallerySchema.safeParse(boundData);
+  const parsedId = entityIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return { success: false, message: "Некоректний ідентифікатор галереї" };
+  }
 
-    if (!validatedFields.success) {
-      const flattened = validatedFields.error.flatten();
+  const validatedFields = createGallerySchema.safeParse(boundData);
+  if (!validatedFields.success) {
+    return {
+      success: false,
+      errors: validatedFields.error.flatten().fieldErrors,
+      message: "Перевірте правильність заповнення полів",
+    };
+  }
+
+  const validId = parsedId.data;
+  const data = validatedFields.data;
+
+  try {
+    const txResult = await prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.gallery.findUnique({
+          where: { id: validId },
+          select: {
+            slug: true,
+            coverUrl: true,
+            matchId: true,
+            deletedAt: true,
+            match: { select: { slug: true } },
+            media: { select: { id: true, url: true } },
+          },
+        });
+
+        if (!existing) {
+          return { status: "not_found" as const };
+        }
+        if (existing.deletedAt) {
+          return { status: "archived" as const };
+        }
+
+        let newMatchSlug: string | undefined;
+        if (data.matchId && data.matchId !== existing.matchId) {
+          const match = await tx.match.findFirst({
+            where: { id: data.matchId, deletedAt: null },
+            select: { slug: true },
+          });
+          if (!match) {
+            return { status: "match_not_found" as const };
+          }
+          newMatchSlug = match.slug;
+        }
+
+        const nextUrlSet = new Set(data.mediaUrls);
+        const existingUrlSet = new Set(existing.media.map((m) => m.url));
+
+        const removedMedia = existing.media.filter(
+          (m) => !nextUrlSet.has(m.url),
+        );
+        const removedMediaIds = removedMedia.map((m) => m.id);
+        const addedUrls = data.mediaUrls.filter(
+          (url) => !existingUrlSet.has(url),
+        );
+
+        await tx.gallery.update({
+          where: { id: validId },
+          data: {
+            coverUrl: data.coverUrl,
+            matchId: data.matchId ?? null,
+            ...(data.publishedAt !== undefined
+              ? { publishedAt: data.publishedAt }
+              : {}),
+            translations: {
+              upsert: [
+                {
+                  where: {
+                    galleryId_language: { galleryId: validId, language: "uk" },
+                  },
+                  update: { title: data.title_uk },
+                  create: { language: "uk", title: data.title_uk },
+                },
+                ...(data.title_en
+                  ? [
+                      {
+                        where: {
+                          galleryId_language: {
+                            galleryId: validId,
+                            language: "en",
+                          },
+                        },
+                        update: { title: data.title_en },
+                        create: { language: "en", title: data.title_en },
+                      },
+                    ]
+                  : []),
+              ],
+              ...(!data.title_en ? { deleteMany: { language: "en" } } : {}),
+            },
+            media: {
+              ...(removedMediaIds.length > 0
+                ? {
+                    disconnect: removedMediaIds.map((mediaId) => ({
+                      id: mediaId,
+                    })),
+                  }
+                : {}),
+              ...(addedUrls.length > 0
+                ? {
+                    create: addedUrls.map((url) => ({
+                      url,
+                      type: "IMAGE",
+                    })),
+                  }
+                : {}),
+            },
+          },
+          select: { id: true },
+        });
+
+        if (removedMediaIds.length > 0) {
+          await tx.media.deleteMany({
+            where: {
+              id: { in: removedMediaIds },
+              galleries: { none: {} },
+              posts: { none: {} },
+              players: { none: {} },
+              coaches: { none: {} },
+              products: { none: {} },
+            },
+          });
+        }
+
+        const candidateUrls = [
+          ...removedMedia.map((m) => m.url),
+          ...(existing.coverUrl !== data.coverUrl ? [existing.coverUrl] : []),
+        ].filter((url) => url !== data.coverUrl && !nextUrlSet.has(url));
+
+        const orphanedUrls = await findOrphanedGalleryUrls(tx, candidateUrls);
+
+        return {
+          status: "updated" as const,
+          slug: existing.slug,
+          oldMatchSlug: existing.match?.slug,
+          newMatchSlug,
+          orphanedUrls,
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    if (txResult.status === "not_found") {
+      return { success: false, message: "Галерею не знайдено" };
+    }
+    if (txResult.status === "archived") {
       return {
-        errors: flattened.fieldErrors,
+        success: false,
+        message: "Неможливо редагувати архівну галерею. Спочатку відновіть її.",
+      };
+    }
+    if (txResult.status === "match_not_found") {
+      return {
+        success: false,
+        errors: { matchId: ["Обраний матч не знайдено або його видалено"] },
         message: "Перевірте правильність заповнення полів",
       };
     }
 
-    const data = validatedFields.data;
+    await deleteUploadThingFilesByUrls(txResult.orphanedUrls);
+    revalidateGalleryPaths(txResult.slug, txResult.oldMatchSlug);
 
-    const existingGallery = await getGalleryWithMatch(id);
-
-    if (!existingGallery) {
-      return { message: "Галерею не знайдено" };
-    }
-
-    let newMatchSlug: string | undefined = undefined;
-    if (data.matchId && data.matchId !== existingGallery.matchId) {
-      const match = await prisma.match.findUnique({
-        where: { id: data.matchId },
-        select: { slug: true },
-      });
-      if (match) newMatchSlug = match.slug;
-    }
-
-    const translations = [
-      {
-        language: "uk",
-        title: data.title_uk,
-      },
-    ];
-
-    if (data.title_en && data.title_en.trim() !== "") {
-      translations.push({
-        language: "en",
-        title: data.title_en.trim(),
-      });
-    }
-
-    await prisma.gallery.update({
-      where: { id },
-      data: {
-        coverUrl: data.coverUrl,
-        matchId: data.matchId || null,
-        publishedAt: data.publishedAt || new Date(),
-
-        translations: {
-          deleteMany: {},
-          create: translations,
-        },
-
-        media: {
-          deleteMany: {},
-          create:
-            data.mediaUrls && data.mediaUrls.length > 0
-              ? data.mediaUrls.map((url: string) => ({
-                  url,
-                  type: "IMAGE",
-                }))
-              : [],
-        },
-      },
-    });
-    revalidateGalleryPaths(existingGallery.slug, existingGallery.match?.slug);
-
-    if (newMatchSlug && newMatchSlug !== existingGallery.match?.slug) {
-      revalidateGalleryPaths(undefined, newMatchSlug);
+    if (
+      txResult.newMatchSlug &&
+      txResult.newMatchSlug !== txResult.oldMatchSlug
+    ) {
+      revalidateGalleryPaths(undefined, txResult.newMatchSlug);
     }
 
     return {
@@ -283,8 +527,24 @@ export async function updateGallery(
       message: "Галерею успішно оновлено!",
     };
   } catch (error) {
-    console.error("Error updating gallery:", error);
+    console.error("[gallery] updateGallery failed:", error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === "P2003") {
+        return {
+          success: false,
+          errors: { matchId: ["Обраний матч не знайдено"] },
+          message: "Перевірте правильність заповнення полів",
+        };
+      }
+      if (error.code === "P2034") {
+        return {
+          success: false,
+          message: "Конфлікт одночасного оновлення. Спробуйте ще раз.",
+        };
+      }
+    }
     return {
+      success: false,
       message: "Сталася помилка при оновленні галереї",
     };
   }

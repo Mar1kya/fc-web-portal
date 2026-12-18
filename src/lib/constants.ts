@@ -229,8 +229,22 @@ export const NON_CANCELLABLE_STATUSES = [
 
 export const SOFASCORE_SYNC_MAX_PAGES = 30;
 
-export const ORDER_STATUSES = ["ALL", "PENDING", "PAID", "SHIPPED", "DELIVERED", "CANCELLED"];
-export type StandingsSortKey = 'rank' | 'played' | 'win' | 'draw' | 'lose' | 'goalDifference' | 'points';
+export const ORDER_STATUSES = [
+  "ALL",
+  "PENDING",
+  "PAID",
+  "SHIPPED",
+  "DELIVERED",
+  "CANCELLED",
+];
+export type StandingsSortKey =
+  | "rank"
+  | "played"
+  | "win"
+  | "draw"
+  | "lose"
+  | "goalDifference"
+  | "points";
 export const RATE_LIMIT_MAX_RETRIES = 3;
 
 export const RETRY_IP_LIMIT = 15;
@@ -261,3 +275,18 @@ export const REGISTER_IP_WINDOW_MS = 15 * 60 * 1000;
 
 export const DUMMY_PASSWORD_HASH =
   "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+
+export const PROFILE_UPLOAD_LIMIT = 10;
+export const PROFILE_UPLOAD_WINDOW_MS = 15 * 60 * 1000;
+
+export const ALLOWED_IMAGE_HOSTS = new Set([
+  "utfs.io",
+  "uploadthing.com",
+  "buinwmypxz.ufs.sh",
+  "cdn.shadcnstudio.com",
+  "img.youtube.com",
+]);
+
+export const MAX_SLUG_BASE_LENGTH = 80;
+
+export const DELETE_BATCH_SIZE = 100;

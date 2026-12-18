@@ -34,6 +34,32 @@ type SofaIncidentItem = {
 
 type PlayerIdMap = Map<number, string>;
 
+function isValidSofaPlayerItem(value: unknown): value is SofaPlayerItem {
+  if (typeof value !== "object" || value === null || !("player" in value)) {
+    return false;
+  }
+  const { player } = value;
+  return (
+    typeof player === "object" &&
+    player !== null &&
+    "id" in player &&
+    typeof player.id === "number" &&
+    "name" in player &&
+    typeof player.name === "string"
+  );
+}
+
+function parseSafeScore(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
+function normalizeMinute(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+  return Math.min(150, Math.max(1, Math.trunc(value)));
+}
+
 async function fetchSofaMatchDetails(
   sofascoreId: number,
   endpointPath: string,
@@ -262,14 +288,12 @@ export async function processMatchSync(matchDbId: string) {
       eventDetails?.venue?.stadium?.name || eventDetails?.venue?.name || null;
     const homeCoach = eventDetails?.homeTeam?.manager?.name || null;
     const awayCoach = eventDetails?.awayTeam?.manager?.name || null;
-    const liveHomeScore: number | null =
-      eventDetails?.homeScore?.current ??
-      eventDetails?.homeScore?.display ??
-      null;
-    const liveAwayScore: number | null =
-      eventDetails?.awayScore?.current ??
-      eventDetails?.awayScore?.display ??
-      null;
+    const liveHomeScore =
+      parseSafeScore(eventDetails?.homeScore?.current) ??
+      parseSafeScore(eventDetails?.homeScore?.display);
+    const liveAwayScore =
+      parseSafeScore(eventDetails?.awayScore?.current) ??
+      parseSafeScore(eventDetails?.awayScore?.display);
 
     const incidents: SofaIncidentItem[] = Array.isArray(incidentsData.incidents)
       ? incidentsData.incidents
@@ -292,20 +316,18 @@ export async function processMatchSync(matchDbId: string) {
     const ourLineupPlayers: SofaPlayerItem[] = Array.isArray(
       ourTeamLineupRaw?.players,
     )
-      ? ourTeamLineupRaw.players
+      ? ourTeamLineupRaw.players.filter(isValidSofaPlayerItem)
       : [];
     const opponentLineupPlayers: SofaPlayerItem[] = Array.isArray(
       opponentLineupRaw?.players,
     )
-      ? opponentLineupRaw.players
+      ? opponentLineupRaw.players.filter(isValidSofaPlayerItem)
       : [];
 
     const ourSofaPlayersById = new Map<number, SofaRawPlayer>();
 
     ourLineupPlayers.forEach((p) => {
-      if (typeof p.player?.id === "number") {
-        ourSofaPlayersById.set(p.player.id, p.player);
-      }
+      ourSofaPlayersById.set(p.player.id, p.player);
     });
 
     incidents.forEach((inc) => {
@@ -342,78 +364,105 @@ export async function processMatchSync(matchDbId: string) {
       ourSofaPlayersById.values(),
       match.teamContext,
     );
-    await prisma.$transaction(
+
+    const syncStatus = await prisma.$transaction(
       async (tx) => {
+        const stillActive = await tx.match.findFirst({
+          where: { id: matchDbId, deletedAt: null },
+          select: { id: true },
+        });
+        if (!stillActive) {
+          return "deleted" as const;
+        }
+
         await tx.matchEvent.deleteMany({ where: { matchId: matchDbId } });
         await tx.matchLineup.deleteMany({ where: { matchId: matchDbId } });
 
         const opponentPlayersJSON = opponentLineupPlayers.map((p) => ({
           name: p.player.name,
-          position: p.player.position,
-          number: p.player.jerseyNumber,
+          position: p.player.position ?? null,
+          number: p.player.jerseyNumber ?? null,
           isStarter: !p.substitute,
         }));
 
+        const lineupByPlayerId = new Map<
+          string,
+          {
+            matchId: string;
+            playerId: string;
+            isStarter: boolean;
+            played: boolean;
+          }
+        >();
+
         for (const item of ourLineupPlayers) {
           const playerDbId = playerMap.get(item.player.id);
+          if (!playerDbId) continue;
 
-          if (playerDbId) {
-            await tx.matchLineup.upsert({
-              where: {
-                matchId_playerId: {
-                  matchId: matchDbId,
-                  playerId: playerDbId,
-                },
-              },
-              create: {
-                matchId: matchDbId,
-                playerId: playerDbId,
-                isStarter: !item.substitute,
-                played: !item.substitute,
-              },
-              update: {
-                isStarter: !item.substitute,
-                played: !item.substitute,
-              },
-            });
-          }
+          lineupByPlayerId.set(playerDbId, {
+            matchId: matchDbId,
+            playerId: playerDbId,
+            isStarter: !item.substitute,
+            played: !item.substitute,
+          });
         }
+
+        const eventsToCreate: Prisma.MatchEventCreateManyInput[] = [];
+
+        const pushEvent = (
+          type: EventType,
+          rawMinute: unknown,
+          playerIdDb: string | null,
+          customName: string,
+          isOpponent: boolean,
+        ) => {
+          eventsToCreate.push({
+            matchId: matchDbId,
+            type,
+            minute: normalizeMinute(rawMinute),
+            isOpponent,
+            playerId: playerIdDb,
+            customPlayerName: playerIdDb
+              ? extractGoalModifier(customName)
+              : customName || null,
+          });
+        };
+
         for (const incident of incidents) {
           if (incident.incidentType === "substitution") {
             const isOpponentSub = incident.isHome !== match.isHomeGame;
 
             if (incident.playerIn) {
-              const playerInDbId = playerMap.get(incident.playerIn.id) || null;
+              const playerInDbId =
+                typeof incident.playerIn.id === "number"
+                  ? playerMap.get(incident.playerIn.id) || null
+                  : null;
 
               if (!isOpponentSub && playerInDbId) {
-                await tx.matchLineup.updateMany({
-                  where: { matchId: matchDbId, playerId: playerInDbId },
-                  data: { played: true },
-                });
+                const lineupEntry = lineupByPlayerId.get(playerInDbId);
+                if (lineupEntry) lineupEntry.played = true;
               }
 
-              await processEvent(
-                tx,
-                matchDbId,
+              pushEvent(
                 EventType.SUBSTITUTION_IN,
                 incident.time,
                 isOpponentSub ? null : playerInDbId,
-                incident.playerIn.name,
+                incident.playerIn.name || "",
                 isOpponentSub,
               );
             }
 
             if (incident.playerOut) {
               const playerOutDbId =
-                playerMap.get(incident.playerOut.id) || null;
+                typeof incident.playerOut.id === "number"
+                  ? playerMap.get(incident.playerOut.id) || null
+                  : null;
 
-              await processEvent(
-                tx,
-                matchDbId,
+              pushEvent(
                 EventType.SUBSTITUTION_OUT,
                 incident.time,
                 isOpponentSub ? null : playerOutDbId,
-                incident.playerOut.name,
+                incident.playerOut.name || "",
                 isOpponentSub,
               );
             }
@@ -434,13 +483,12 @@ export async function processMatchSync(matchDbId: string) {
               playerName += " (Pen.)";
             }
 
-            const playerDbId = incident.player
-              ? playerMap.get(incident.player.id) || null
-              : null;
+            const playerDbId =
+              typeof incident.player?.id === "number"
+                ? playerMap.get(incident.player.id) || null
+                : null;
 
-            await processEvent(
-              tx,
-              matchDbId,
+            pushEvent(
               eventType,
               incident.time,
               isOpponentEvent ? null : playerDbId,
@@ -449,15 +497,16 @@ export async function processMatchSync(matchDbId: string) {
             );
 
             if (incident.assist1 && incident.incidentClass !== "ownGoal") {
-              const assistDbId = playerMap.get(incident.assist1.id) || null;
+              const assistDbId =
+                typeof incident.assist1.id === "number"
+                  ? playerMap.get(incident.assist1.id) || null
+                  : null;
 
-              await processEvent(
-                tx,
-                matchDbId,
+              pushEvent(
                 EventType.ASSIST,
                 incident.time,
                 isOpponentEvent ? null : assistDbId,
-                incident.assist1.name,
+                incident.assist1.name || "",
                 isOpponentEvent,
               );
             }
@@ -476,13 +525,12 @@ export async function processMatchSync(matchDbId: string) {
           }
 
           if (eventType) {
-            const playerDbId = incident.player
-              ? playerMap.get(incident.player.id) || null
-              : null;
+            const playerDbId =
+              typeof incident.player?.id === "number"
+                ? playerMap.get(incident.player.id) || null
+                : null;
 
-            await processEvent(
-              tx,
-              matchDbId,
+            pushEvent(
               eventType,
               incident.time,
               isOpponentEvent ? null : playerDbId,
@@ -490,6 +538,18 @@ export async function processMatchSync(matchDbId: string) {
               isOpponentEvent,
             );
           }
+        }
+
+        if (lineupByPlayerId.size > 0) {
+          await tx.matchLineup.createMany({
+            data: Array.from(lineupByPlayerId.values()),
+          });
+        }
+
+        if (eventsToCreate.length > 0) {
+          await tx.matchEvent.createMany({
+            data: eventsToCreate,
+          });
         }
 
         await tx.match.update({
@@ -503,13 +563,24 @@ export async function processMatchSync(matchDbId: string) {
             ...(liveHomeScore !== null && { homeScore: liveHomeScore }),
             ...(liveAwayScore !== null && { awayScore: liveAwayScore }),
           },
+          select: { id: true },
         });
+
+        return "synced" as const;
       },
       {
         maxWait: 5000,
         timeout: 20000,
       },
     );
+
+    if (syncStatus === "deleted") {
+      return {
+        success: false,
+        error: "Матч було видалено під час синхронізації.",
+      };
+    }
+
     return { success: true };
   } catch (error: unknown) {
     console.error(`Match sync failed for ${matchDbId}:`, error);
@@ -524,27 +595,4 @@ function extractGoalModifier(customName: string): string | null {
   if (customName.includes("(OG)")) return "(OG)";
   if (customName.includes("(Pen.)")) return "(Pen.)";
   return null;
-}
-
-async function processEvent(
-  tx: Prisma.TransactionClient,
-  matchId: string,
-  type: EventType,
-  minute: number,
-  playerIdDb: string | null,
-  customName: string,
-  isOpponent: boolean,
-) {
-  await tx.matchEvent.create({
-    data: {
-      matchId,
-      type,
-      minute,
-      isOpponent,
-      playerId: playerIdDb,
-      customPlayerName: playerIdDb
-        ? extractGoalModifier(customName)
-        : customName,
-    },
-  });
 }

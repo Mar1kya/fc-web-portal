@@ -4,17 +4,16 @@ import { revalidatePath } from "next/cache";
 import { LOCALES } from "@/lib/constants";
 import { prisma } from "@/lib/prisma";
 import { processMatchSync } from "@/lib/services/match-details.service";
-import { MatchStatus, TeamContext } from "../../generated/prisma";
+import { MatchStatus, Prisma, TeamContext } from "../../generated/prisma";
 import {
   createManualMatchSchema,
+  entityIdSchema,
   teamContextSchema,
   updateMatchSchema,
 } from "@/lib/schemas";
 import { z } from "zod";
 import { getVerifiedAdmin } from "@/lib/dal";
 import { executeMatchSync, MatchSyncResult } from "@/lib/sync/match-sync";
-
-const entityIdSchema = z.string().trim().min(1);
 
 function revalidateMatchPaths(
   slug?: string,
@@ -43,29 +42,67 @@ function revalidateMatchPaths(
 }
 
 async function validateMatchDateWithinSeason(
+  tx: Prisma.TransactionClient,
   seasonId: string,
   date: Date,
-): Promise<string | null> {
-  const season = await prisma.season.findUnique({
-    where: { id: seasonId },
+): Promise<{ field: "seasonId" | "date"; message: string } | null> {
+  const season = await tx.season.findFirst({
+    where: { id: seasonId, deletedAt: null },
     select: { name: true, startDate: true, endDate: true },
   });
 
-  if (season && season.startDate && season.endDate) {
-    const minDate = new Date(season.startDate);
-    const maxDate = new Date(season.endDate);
-    maxDate.setUTCHours(23, 59, 59, 999);
+  if (!season) {
+    return {
+      field: "seasonId",
+      message: "Обраний сезон не знайдено або його видалено",
+    };
+  }
 
-    if (date < minDate || date > maxDate) {
-      return `Дата повинна бути в межах сезону ${season.name}`;
-    }
+  const minDate = new Date(season.startDate);
+  const maxDate = new Date(season.endDate);
+  maxDate.setUTCHours(23, 59, 59, 999);
+
+  if (date < minDate || date > maxDate) {
+    return {
+      field: "date",
+      message: `Дата повинна бути в межах сезону ${season.name}`,
+    };
   }
 
   return null;
 }
 
-export type BoundMatchData = z.infer<typeof createManualMatchSchema>;
-export type BoundMatchUpdateData = z.infer<typeof updateMatchSchema>;
+async function getMatchRevalidationMeta(matchId: string) {
+  const match = await prisma.match.findUnique({
+    where: { id: matchId },
+    select: {
+      slug: true,
+      lineup: { select: { player: { select: { slug: true } } } },
+      events: {
+        where: { playerId: { not: null } },
+        select: { player: { select: { slug: true } } },
+      },
+    },
+  });
+
+  if (!match) return null;
+
+  const playerSlugs = [
+    ...new Set(
+      [
+        ...match.lineup.map((l) => l.player.slug),
+        ...match.events
+          .map((e) => e.player?.slug)
+          .filter((s): s is string => Boolean(s)),
+      ].filter(Boolean),
+    ),
+  ];
+
+  return { slug: match.slug, playerSlugs };
+}
+
+export type BoundMatchData = z.input<typeof createManualMatchSchema>;
+export type BoundMatchUpdateData = z.input<typeof updateMatchSchema>;
 
 export type MatchFormState = {
   success?: boolean;
@@ -87,16 +124,22 @@ export async function forceSyncMatchDetails(matchId: string) {
     const result = await processMatchSync(parsedId.data);
 
     if (result.success) {
-      revalidateMatchPaths();
+      const meta = await getMatchRevalidationMeta(parsedId.data);
+      revalidateMatchPaths(meta?.slug, undefined, meta?.playerSlugs);
       return { success: true, message: "Деталі матчу успішно синхронізовано!" };
-    } else {
-      return {
-        success: false,
-        message: result.error || "Не вдалося синхронізувати матч",
-      };
     }
+
+    console.error(
+      "[matches] forceSyncMatchDetails failed:",
+      parsedId.data,
+      result.error,
+    );
+    return {
+      success: false,
+      message: result.error || "Не вдалося синхронізувати деталі матчу.",
+    };
   } catch (error) {
-    console.error("Force sync error:", error);
+    console.error("[matches] forceSyncMatchDetails error:", error);
     return {
       success: false,
       message: "Внутрішня помилка сервера при синхронізації",
@@ -115,13 +158,24 @@ export async function softDeleteMatch(id: string) {
   }
 
   try {
-    await prisma.match.update({
-      where: { id: parsedId.data },
+    const meta = await getMatchRevalidationMeta(parsedId.data);
+
+    const archived = await prisma.match.updateMany({
+      where: { id: parsedId.data, deletedAt: null },
       data: { deletedAt: new Date() },
     });
-    revalidateMatchPaths();
+
+    if (archived.count === 0) {
+      return {
+        success: false,
+        message: "Матч не знайдено або він вже у кошику",
+      };
+    }
+
+    revalidateMatchPaths(meta?.slug, undefined, meta?.playerSlugs);
     return { success: true, message: "Матч переміщено в кошик" };
-  } catch {
+  } catch (error) {
+    console.error("[matches] softDeleteMatch failed:", error);
     return { success: false, message: "Помилка архівації матчу" };
   }
 }
@@ -137,14 +191,23 @@ export async function restoreMatch(id: string) {
   }
 
   try {
-    await prisma.match.update({
-      where: { id: parsedId.data },
+    const restored = await prisma.match.updateMany({
+      where: { id: parsedId.data, deletedAt: { not: null } },
       data: { deletedAt: null },
     });
 
-    revalidateMatchPaths();
+    if (restored.count === 0) {
+      return {
+        success: false,
+        message: "Матч не знайдено або він вже активний",
+      };
+    }
+
+    const meta = await getMatchRevalidationMeta(parsedId.data);
+    revalidateMatchPaths(meta?.slug, undefined, meta?.playerSlugs);
     return { success: true, message: "Матч успішно відновлено!" };
-  } catch {
+  } catch (error) {
+    console.error("[matches] restoreMatch failed:", error);
     return { success: false, message: "Помилка відновлення матчу" };
   }
 }
@@ -160,14 +223,33 @@ export async function hardDeleteMatch(id: string) {
   }
 
   try {
-    await prisma.match.delete({
-      where: { id: parsedId.data },
+    const meta = await getMatchRevalidationMeta(parsedId.data);
+
+    const deleted = await prisma.match.deleteMany({
+      where: { id: parsedId.data, deletedAt: { not: null } },
     });
 
-    revalidateMatchPaths();
+    if (deleted.count === 0) {
+      return {
+        success: false,
+        message: "Матч не знайдено або він не знаходиться в кошику",
+      };
+    }
+
+    revalidateMatchPaths(meta?.slug, undefined, meta?.playerSlugs);
     return { success: true, message: "Матч остаточно видалено з бази даних!" };
   } catch (error) {
-    console.error("Hard delete match error:", error);
+    console.error("[matches] hardDeleteMatch failed:", error);
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2003"
+    ) {
+      return {
+        success: false,
+        message:
+          "Неможливо остаточно видалити матч: до нього прив'язані інші записи.",
+      };
+    }
     return {
       success: false,
       message: "Помилка при остаточному видаленні.",
@@ -200,79 +282,119 @@ export async function createManualMatch(
   _formData: FormData,
 ): Promise<MatchFormState | undefined> {
   if (!(await getVerifiedAdmin())) {
-    return { message: "Немає прав для виконання цієї дії" };
+    return { success: false, message: "Немає прав для виконання цієї дії" };
   }
 
+  const validatedFields = createManualMatchSchema.safeParse(boundData);
+  if (!validatedFields.success) {
+    return {
+      success: false,
+      errors: validatedFields.error.flatten().fieldErrors,
+      message: "Перевірте правильність заповнення полів",
+    };
+  }
+
+  const data = validatedFields.data;
+
   try {
-    const validatedFields = createManualMatchSchema.safeParse(boundData);
+    const txResult = await prisma.$transaction(
+      async (tx) => {
+        const seasonError = await validateMatchDateWithinSeason(
+          tx,
+          data.seasonId,
+          data.date,
+        );
+        if (seasonError) {
+          return { status: "validation_error" as const, ...seasonError };
+        }
 
-    if (!validatedFields.success) {
-      const flattened = validatedFields.error.flatten();
-      return {
-        errors: flattened.fieldErrors,
-        message: "Перевірте правильність заповнення полів",
-      };
-    }
+        const [opponent, tournament] = await Promise.all([
+          tx.opponent.findFirst({
+            where: { id: data.opponentId, deletedAt: null },
+            select: { slug: true },
+          }),
+          tx.tournament.findFirst({
+            where: { id: data.tournamentId, deletedAt: null },
+            select: { id: true },
+          }),
+        ]);
 
-    const data = validatedFields.data;
+        if (!opponent) {
+          return {
+            status: "validation_error" as const,
+            field: "opponentId" as const,
+            message: "Обраного суперника не знайдено або його видалено",
+          };
+        }
 
-    const dateError = await validateMatchDateWithinSeason(
-      data.seasonId,
-      data.date,
-    );
-    if (dateError) {
-      return {
-        errors: { date: [dateError] },
-        message: "Перевірте дату матчу",
-      };
-    }
+        if (!tournament) {
+          return {
+            status: "validation_error" as const,
+            field: "tournamentId" as const,
+            message: "Обраний турнір не знайдено або його видалено",
+          };
+        }
 
-    const opponent = await prisma.opponent.findUnique({
-      where: { id: data.opponentId },
-      select: { slug: true },
-    });
+        const dateUnix = Math.floor(data.date.getTime() / 1000);
+        const slug = data.isHomeGame
+          ? `emeraldgang-vs-${opponent.slug}-${dateUnix}`
+          : `${opponent.slug}-vs-emeraldgang-${dateUnix}`;
 
-    if (!opponent) {
-      return { message: "Обраного суперника не знайдено" };
-    }
+        await tx.match.create({
+          data: {
+            slug,
+            date: data.date,
+            startTimestamp: dateUnix,
+            status: MatchStatus.SCHEDULED,
+            isHomeGame: data.isHomeGame,
+            teamContext: data.teamContext,
+            opponent: { connect: { id: data.opponentId } },
+            season: { connect: { id: data.seasonId } },
+            tournament: { connect: { id: data.tournamentId } },
+            stadium: data.stadium,
+            homeCoachName: data.homeCoachName,
+            awayCoachName: data.awayCoachName,
+            round: data.round,
+          },
+          select: { id: true },
+        });
 
-    const dateUnix = Math.floor(data.date.getTime() / 1000);
-    const slug = data.isHomeGame
-      ? `emeraldgang-vs-${opponent.slug}-${dateUnix}`
-      : `${opponent.slug}-vs-emeraldgang-${dateUnix}`;
-
-    await prisma.match.create({
-      data: {
-        slug,
-        date: data.date,
-        startTimestamp: dateUnix,
-        status: MatchStatus.SCHEDULED,
-        isHomeGame: data.isHomeGame,
-        teamContext: data.teamContext,
-        opponent: { connect: { id: data.opponentId } },
-        season: { connect: { id: data.seasonId } },
-        tournament: { connect: { id: data.tournamentId } },
-        stadium:
-          data.stadium && data.stadium.trim() !== "" ? data.stadium : null,
-        homeCoachName:
-          data.homeCoachName && data.homeCoachName.trim() !== ""
-            ? data.homeCoachName
-            : null,
-        awayCoachName:
-          data.awayCoachName && data.awayCoachName.trim() !== ""
-            ? data.awayCoachName
-            : null,
-        round: data.round || null,
+        return { status: "created" as const, slug };
       },
-    });
-    revalidateMatchPaths();
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    if (txResult.status === "validation_error") {
+      return {
+        success: false,
+        errors: { [txResult.field]: [txResult.message] },
+        message: txResult.message,
+      };
+    }
+
+    revalidateMatchPaths(txResult.slug);
     return {
       success: true,
       message: "Матч успішно створено!",
     };
   } catch (error) {
-    console.error("Error creating manual match:", error);
+    console.error("[matches] createManualMatch failed:", error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === "P2002") {
+        return {
+          success: false,
+          message: "Матч із цим суперником на цей самий час вже існує.",
+        };
+      }
+      if (error.code === "P2034") {
+        return {
+          success: false,
+          message: "Конфлікт одночасного оновлення. Спробуйте ще раз.",
+        };
+      }
+    }
     return {
+      success: false,
       message: "Сталася помилка при створенні матчу",
     };
   }
@@ -285,153 +407,223 @@ export async function updateMatch(
   _formData: FormData,
 ): Promise<MatchFormState | undefined> {
   if (!(await getVerifiedAdmin())) {
-    return { message: "Немає прав для виконання цієї дії" };
+    return { success: false, message: "Немає прав для виконання цієї дії" };
   }
 
   const parsedId = entityIdSchema.safeParse(matchId);
   if (!parsedId.success) {
-    return { message: "Некоректний ID матчу" };
+    return { success: false, message: "Некоректний ID матчу" };
   }
 
+  const validatedFields = updateMatchSchema.safeParse(boundData);
+  if (!validatedFields.success) {
+    return {
+      success: false,
+      errors: validatedFields.error.flatten().fieldErrors,
+      message: "Перевірте правильність заповнення полів",
+    };
+  }
+
+  const validId = parsedId.data;
+  const data = validatedFields.data;
+
   try {
-    const existingMatch = await prisma.match.findUnique({
-      where: { id: parsedId.data },
-      select: { slug: true, isDetailsSynced: true },
-    });
+    const txResult = await prisma.$transaction(
+      async (tx) => {
+        const existingMatch = await tx.match.findUnique({
+          where: { id: validId },
+          select: {
+            slug: true,
+            sofascoreId: true,
+            deletedAt: true,
+            lineup: { select: { playerId: true } },
+            events: {
+              where: { playerId: { not: null } },
+              select: { playerId: true },
+            },
+          },
+        });
 
-    if (!existingMatch) {
-      return { message: "Матч не знайдено" };
-    }
+        if (!existingMatch) {
+          return { status: "not_found" as const };
+        }
+        if (existingMatch.deletedAt) {
+          return { status: "archived" as const };
+        }
 
-    const validatedFields = updateMatchSchema.safeParse(boundData);
+        const seasonError = await validateMatchDateWithinSeason(
+          tx,
+          data.seasonId,
+          data.date,
+        );
+        if (seasonError) {
+          return { status: "validation_error" as const, ...seasonError };
+        }
 
-    if (!validatedFields.success) {
-      const flattened = validatedFields.error.flatten();
-      return {
-        errors: flattened.fieldErrors,
-        message: "Перевірте правильність заповнення полів",
-      };
-    }
+        const [opponent, tournament] = await Promise.all([
+          tx.opponent.findFirst({
+            where: { id: data.opponentId, deletedAt: null },
+            select: { slug: true },
+          }),
+          tx.tournament.findFirst({
+            where: { id: data.tournamentId, deletedAt: null },
+            select: { id: true },
+          }),
+        ]);
 
-    const data = validatedFields.data;
+        if (!opponent) {
+          return {
+            status: "validation_error" as const,
+            field: "opponentId" as const,
+            message: "Обраного суперника не знайдено або його видалено",
+          };
+        }
 
-    const dateError = await validateMatchDateWithinSeason(
-      data.seasonId,
-      data.date,
-    );
-    if (dateError) {
-      return {
-        errors: { date: [dateError] },
-        message: "Перевірте дату матчу",
-      };
-    }
+        if (!tournament) {
+          return {
+            status: "validation_error" as const,
+            field: "tournamentId" as const,
+            message: "Обраний турнір не знайдено або його видалено",
+          };
+        }
 
-    const opponent = await prisma.opponent.findUnique({
-      where: { id: data.opponentId },
-      select: { slug: true },
-    });
+        const dateUnix = Math.floor(data.date.getTime() / 1000);
+        const newSlug =
+          existingMatch.sofascoreId !== null
+            ? existingMatch.slug
+            : data.isHomeGame
+              ? `emeraldgang-vs-${opponent.slug}-${dateUnix}`
+              : `${opponent.slug}-vs-emeraldgang-${dateUnix}`;
 
-    if (!opponent) {
-      return { message: "Обраного суперника не знайдено" };
-    }
+        await tx.match.update({
+          where: { id: validId },
+          data: {
+            slug: newSlug,
+            date: data.date,
+            startTimestamp: dateUnix,
+            status: data.status,
+            round: data.round,
+            isHomeGame: data.isHomeGame,
+            teamContext: data.teamContext,
+            homeScore: data.homeScore,
+            awayScore: data.awayScore,
+            stadium: data.stadium,
+            homeCoachName: data.homeCoachName,
+            awayCoachName: data.awayCoachName,
+            highlightsUrl: data.highlightsUrl,
+            postMatchUrl: data.postMatchUrl,
+            season: { connect: { id: data.seasonId } },
+            tournament: { connect: { id: data.tournamentId } },
+            opponent: { connect: { id: data.opponentId } },
+            lineup: data.emeraldGangLineup
+              ? {
+                  deleteMany: {},
+                  create: data.emeraldGangLineup.map((player) => ({
+                    playerId: player.playerId,
+                    isStarter: player.isStarter,
+                    played: player.played,
+                  })),
+                }
+              : undefined,
+            events: data.events
+              ? {
+                  deleteMany: {},
+                  create: data.events.map((event) => ({
+                    type: event.type,
+                    minute: event.minute,
+                    playerId: event.isOpponent ? null : event.playerId,
+                    customPlayerName: event.customPlayerName,
+                    isOpponent: event.isOpponent,
+                  })),
+                }
+              : undefined,
+          },
+          select: { id: true },
+        });
 
-    const dateUnix = Math.floor(data.date.getTime() / 1000);
-    const newSlug = data.isHomeGame
-      ? `emeraldgang-vs-${opponent.slug}-${dateUnix}`
-      : `${opponent.slug}-vs-emeraldgang-${dateUnix}`;
+        const affectedPlayerIds = new Set<string>();
+        existingMatch.lineup.forEach((p) => affectedPlayerIds.add(p.playerId));
+        existingMatch.events.forEach((e) => {
+          if (e.playerId) affectedPlayerIds.add(e.playerId);
+        });
+        data.emeraldGangLineup?.forEach((p) =>
+          affectedPlayerIds.add(p.playerId),
+        );
+        data.events?.forEach((e) => {
+          if (e.playerId) affectedPlayerIds.add(e.playerId);
+        });
 
-    await prisma.match.update({
-      where: { id: matchId },
-      data: {
-        slug: newSlug,
-        date: data.date,
-        startTimestamp: dateUnix,
-        status: data.status,
-        round: data.round || null,
-        isHomeGame: data.isHomeGame,
-        teamContext: data.teamContext,
-        homeScore: data.homeScore ?? null,
-        awayScore: data.awayScore ?? null,
-        stadium:
-          data.stadium && data.stadium.trim() !== "" ? data.stadium : null,
-        homeCoachName:
-          data.homeCoachName && data.homeCoachName.trim() !== ""
-            ? data.homeCoachName
-            : null,
-        awayCoachName:
-          data.awayCoachName && data.awayCoachName.trim() !== ""
-            ? data.awayCoachName
-            : null,
-        highlightsUrl:
-          data.highlightsUrl && data.highlightsUrl.trim() !== ""
-            ? data.highlightsUrl
-            : null,
-        postMatchUrl:
-          data.postMatchUrl && data.postMatchUrl.trim() !== ""
-            ? data.postMatchUrl
-            : null,
+        let playerSlugs: string[] = [];
+        if (affectedPlayerIds.size > 0) {
+          const players = await tx.player.findMany({
+            where: { id: { in: Array.from(affectedPlayerIds) } },
+            select: { slug: true },
+          });
+          playerSlugs = players.map((p) => p.slug);
+        }
 
-        season: { connect: { id: data.seasonId } },
-        tournament: { connect: { id: data.tournamentId } },
-        opponent: { connect: { id: data.opponentId } },
-
-        lineup: data.emeraldGangLineup
-          ? {
-              deleteMany: {},
-              create: data.emeraldGangLineup.map((player) => ({
-                playerId: player.playerId,
-                isStarter: player.isStarter,
-                played: player.played,
-              })),
-            }
-          : undefined,
-
-        events: data.events
-          ? {
-              deleteMany: {},
-              create: data.events.map((event) => ({
-                type: event.type,
-                minute: event.minute,
-                playerId: event.playerId || null,
-                customPlayerName: event.customPlayerName || null,
-                isOpponent: event.isOpponent,
-              })),
-            }
-          : undefined,
+        return {
+          status: "updated" as const,
+          newSlug,
+          oldSlug: existingMatch.slug,
+          playerSlugs,
+        };
       },
-    });
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
 
-    const playerIds = new Set<string>();
-
-    if (data.emeraldGangLineup) {
-      data.emeraldGangLineup
-        .filter((p) => p.played)
-        .forEach((p) => playerIds.add(p.playerId));
+    if (txResult.status === "not_found") {
+      return { success: false, message: "Матч не знайдено" };
     }
-    if (data.events) {
-      data.events.forEach((e) => {
-        if (e.playerId) playerIds.add(e.playerId);
-      });
+    if (txResult.status === "archived") {
+      return {
+        success: false,
+        message: "Неможливо редагувати архівний матч. Спочатку відновіть його.",
+      };
     }
-
-    let playerSlugs: string[] = [];
-    if (playerIds.size > 0) {
-      const players = await prisma.player.findMany({
-        where: { id: { in: Array.from(playerIds) } },
-        select: { slug: true },
-      });
-      playerSlugs = players.map((p) => p.slug);
+    if (txResult.status === "validation_error") {
+      return {
+        success: false,
+        errors: { [txResult.field]: [txResult.message] },
+        message: txResult.message,
+      };
     }
 
-    revalidateMatchPaths(newSlug, existingMatch.slug, playerSlugs);
+    revalidateMatchPaths(
+      txResult.newSlug,
+      txResult.oldSlug,
+      txResult.playerSlugs,
+    );
 
     return {
       success: true,
       message: "Матч успішно оновлено!",
     };
   } catch (error) {
-    console.error("Error updating match:", error);
+    console.error("[matches] updateMatch failed:", error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === "P2002") {
+        return {
+          success: false,
+          message: "Матч із таким слагом або дублікатом гравця вже існує.",
+        };
+      }
+      if (error.code === "P2003") {
+        return {
+          success: false,
+          message:
+            "Один із пов'язаних записів (гравець, турнір чи суперник) не знайдено.",
+        };
+      }
+      if (error.code === "P2034") {
+        return {
+          success: false,
+          message: "Конфлікт одночасного оновлення. Спробуйте ще раз.",
+        };
+      }
+    }
     return {
+      success: false,
       message: "Сталася помилка при оновленні матчу",
     };
   }

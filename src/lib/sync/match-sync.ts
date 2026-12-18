@@ -1,6 +1,10 @@
 import "server-only";
 import { TeamContext, MatchStatus } from "../../../generated/prisma";
-import { LOCALES, SOFASCORE_SYNC_MAX_PAGES, SOFASCORE_TEAM_IDS } from "../constants";
+import {
+  LOCALES,
+  SOFASCORE_SYNC_MAX_PAGES,
+  SOFASCORE_TEAM_IDS,
+} from "../constants";
 import { revalidatePath } from "next/cache";
 import { teamContextSchema } from "../schemas";
 import { prisma } from "../prisma";
@@ -67,6 +71,64 @@ const mapMatchStatus = (sofaStatus: string): MatchStatus => {
   }
 };
 
+function getSeasonEndOfDay(endDate: Date): Date {
+  const maxDate = new Date(endDate);
+  maxDate.setUTCHours(23, 59, 59, 999);
+  return maxDate;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isValidTeamRef(value: unknown): value is SofaScoreTeamRef {
+  return (
+    isRecord(value) &&
+    typeof value.id === "number" &&
+    typeof value.slug === "string" &&
+    value.slug.trim().length > 0 &&
+    typeof value.name === "string" &&
+    value.name.trim().length > 0
+  );
+}
+
+function isValidSofaEvent(value: unknown): value is SofaScoreEvent {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.id !== "number" ||
+    typeof value.slug !== "string" ||
+    value.slug.trim().length === 0 ||
+    typeof value.startTimestamp !== "number" ||
+    !Number.isFinite(value.startTimestamp)
+  ) {
+    return false;
+  }
+  if (!isValidTeamRef(value.homeTeam) || !isValidTeamRef(value.awayTeam)) {
+    return false;
+  }
+  if (!isRecord(value.status) || typeof value.status.type !== "string") {
+    return false;
+  }
+  if (
+    !isRecord(value.tournament) ||
+    typeof value.tournament.slug !== "string" ||
+    value.tournament.slug.trim().length === 0 ||
+    !isRecord(value.tournament.uniqueTournament) ||
+    typeof value.tournament.uniqueTournament.id !== "number" ||
+    typeof value.tournament.uniqueTournament.name !== "string" ||
+    value.tournament.uniqueTournament.name.trim().length === 0
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function parseNonNegativeInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
 async function fetchMatchesFromSofaScore(
   endpoint: "get-last-matches" | "get-next-matches",
   sofascoreTeamId: string,
@@ -75,8 +137,7 @@ async function fetchMatchesFromSofaScore(
   const collected: SofaScoreEvent[] = [];
 
   const minDate = new Date(season.startDate);
-  const maxDate = new Date(season.endDate);
-  maxDate.setUTCHours(23, 59, 59, 999);
+  const maxDate = getSeasonEndOfDay(season.endDate);
 
   let pagesFetched = 0;
   const apiKey = getRapidApiKey();
@@ -103,13 +164,19 @@ async function fetchMatchesFromSofaScore(
       break;
     }
 
-    const data: SofaScorePageResponse = await response.json();
-    if (data.error) break;
+    const rawJson: unknown = await response.json();
+    if (!isRecord(rawJson) || rawJson.error) break;
 
-    const events: SofaScoreEvent[] = data.events ?? [];
-    if (events.length === 0) break;
+    const rawEvents = Array.isArray(rawJson.events) ? rawJson.events : [];
+    if (rawEvents.length === 0) break;
 
     pagesFetched++;
+
+    const events = rawEvents.filter(isValidSofaEvent);
+    if (events.length === 0) {
+      if (rawJson.hasNextPage !== true) break;
+      continue;
+    }
 
     const timestamps = events.map((e) => e.startTimestamp * 1000);
     const pageOldest = new Date(Math.min(...timestamps));
@@ -122,7 +189,7 @@ async function fetchMatchesFromSofaScore(
       }),
     );
 
-    if (data.hasNextPage !== true) break;
+    if (rawJson.hasNextPage !== true) break;
 
     if (endpoint === "get-last-matches" && pageOldest <= minDate) break;
 
@@ -154,15 +221,16 @@ export async function executeMatchSync(
 
   try {
     const activeSeason = await prisma.season.findFirst({
-      where: { isActive: true },
+      where: { isActive: true, deletedAt: null },
     });
 
     if (!activeSeason) {
       return { success: false, error: "Не знайдено активного сезону в базі." };
     }
 
+    const seasonEndOfDay = getSeasonEndOfDay(activeSeason.endDate);
     const now = new Date();
-    const seasonEnded = new Date(activeSeason.endDate) < now;
+    const seasonEnded = seasonEndOfDay < now;
     const seasonNotStarted = new Date(activeSeason.startDate) > now;
 
     const past = seasonNotStarted
@@ -199,146 +267,174 @@ export async function executeMatchSync(
       };
     }
 
-    let createdCount = 0;
-    let updatedCount = 0;
-    let skippedCount = 0;
+    const { createdCount, updatedCount, skippedCount } =
+      await prisma.$transaction(
+        async (tx) => {
+          let created = 0;
+          let updated = 0;
+          let skipped = 0;
 
-    await prisma.$transaction(
-      async (tx) => {
-        for (const event of allMatches) {
-          const matchDate = new Date(event.startTimestamp * 1000);
+          for (const event of allMatches) {
+            const matchDate = new Date(event.startTimestamp * 1000);
 
-          if (
-            matchDate < activeSeason.startDate ||
-            matchDate > activeSeason.endDate
-          ) {
-            skippedCount++;
-            continue;
-          }
+            if (
+              matchDate < activeSeason.startDate ||
+              matchDate > seasonEndOfDay
+            ) {
+              skipped++;
+              continue;
+            }
 
-          const isHomeGame =
-            Number(event.homeTeam.id) === Number(sofascoreTeamId);
-          const opponentData = isHomeGame ? event.awayTeam : event.homeTeam;
+            const isHomeGame =
+              Number(event.homeTeam.id) === Number(sofascoreTeamId);
+            const opponentData = isHomeGame ? event.awayTeam : event.homeTeam;
+            const tournamentSlug = event.tournament.slug.trim();
+            const tournamentName =
+              event.tournament.uniqueTournament.name.trim();
+            const opponentSlug = opponentData.slug.trim();
+            const opponentName = opponentData.name.trim();
 
-          let tournament = await tx.tournament.findFirst({
-            where: {
-              OR: [
-                { sofascoreId: event.tournament.uniqueTournament.id },
-                { slug: event.tournament.slug },
-              ],
-            },
-          });
+            let tournament = await tx.tournament.findFirst({
+              where: {
+                OR: [
+                  { sofascoreId: event.tournament.uniqueTournament.id },
+                  { slug: tournamentSlug },
+                ],
+              },
+              select: { id: true, sofascoreId: true },
+            });
 
-          if (!tournament) {
-            tournament = await tx.tournament.create({
-              data: {
-                slug: event.tournament.slug,
-                sofascoreId: event.tournament.uniqueTournament.id,
-                translations: {
-                  create: [
-                    {
-                      language: "uk",
-                      name: event.tournament.uniqueTournament.name,
-                    },
-                    {
-                      language: "en",
-                      name: event.tournament.uniqueTournament.name,
-                    },
-                  ],
+            if (!tournament) {
+              tournament = await tx.tournament.create({
+                data: {
+                  slug: tournamentSlug,
+                  sofascoreId: event.tournament.uniqueTournament.id,
+                  teamContext,
+                  translations: {
+                    create: [
+                      { language: "uk", name: tournamentName },
+                      { language: "en", name: tournamentName },
+                    ],
+                  },
                 },
+                select: { id: true, sofascoreId: true },
+              });
+            } else if (tournament.sofascoreId === null) {
+              tournament = await tx.tournament.update({
+                where: { id: tournament.id },
+                data: { sofascoreId: event.tournament.uniqueTournament.id },
+                select: { id: true, sofascoreId: true },
+              });
+            }
+
+            let opponent = await tx.opponent.findFirst({
+              where: {
+                OR: [{ sofascoreId: opponentData.id }, { slug: opponentSlug }],
               },
+              select: { id: true, sofascoreId: true },
             });
-          } else if (tournament.sofascoreId === null) {
-            tournament = await tx.tournament.update({
-              where: { id: tournament.id },
-              data: { sofascoreId: event.tournament.uniqueTournament.id },
-            });
-          }
 
-          let opponent = await tx.opponent.findFirst({
-            where: {
-              OR: [
-                { sofascoreId: opponentData.id },
-                { slug: opponentData.slug },
-              ],
-            },
-          });
-
-          if (!opponent) {
-            opponent = await tx.opponent.create({
-              data: {
-                slug: opponentData.slug,
-                sofascoreId: opponentData.id,
-                logoUrl: `https://img.sofascore.com/api/v1/team/${opponentData.id}/image`,
-                translations: {
-                  create: [
-                    { language: "uk", name: opponentData.name },
-                    { language: "en", name: opponentData.name },
-                  ],
+            if (!opponent) {
+              opponent = await tx.opponent.create({
+                data: {
+                  slug: opponentSlug,
+                  sofascoreId: opponentData.id,
+                  logoUrl: `https://img.sofascore.com/api/v1/team/${opponentData.id}/image`,
+                  translations: {
+                    create: [
+                      { language: "uk", name: opponentName },
+                      { language: "en", name: opponentName },
+                    ],
+                  },
                 },
-              },
+                select: { id: true, sofascoreId: true },
+              });
+            } else if (opponent.sofascoreId === null) {
+              opponent = await tx.opponent.update({
+                where: { id: opponent.id },
+                data: { sofascoreId: opponentData.id },
+                select: { id: true, sofascoreId: true },
+              });
+            }
+
+            const sofascoreId = event.id;
+            const matchStatus = mapMatchStatus(event.status.type);
+            const rawRound = event.roundInfo?.round;
+            const round =
+              typeof rawRound === "number" &&
+              Number.isInteger(rawRound) &&
+              rawRound >= 1
+                ? rawRound
+                : null;
+            const homeScore = parseNonNegativeInt(event.homeScore?.current);
+            const awayScore = parseNonNegativeInt(event.awayScore?.current);
+            const uniqueMatchSlug = `${event.slug.trim()}-${sofascoreId}`;
+
+            const existingMatch = await tx.match.findUnique({
+              where: { sofascoreId },
+              select: { id: true, deletedAt: true },
             });
-          } else if (opponent.sofascoreId === null) {
-            opponent = await tx.opponent.update({
-              where: { id: opponent.id },
-              data: { sofascoreId: opponentData.id },
-            });
+
+            if (existingMatch) {
+              if (existingMatch.deletedAt) {
+                skipped++;
+                continue;
+              }
+              await tx.match.update({
+                where: { id: existingMatch.id },
+                data: {
+                  slug: uniqueMatchSlug,
+                  date: matchDate,
+                  startTimestamp: event.startTimestamp,
+                  status: matchStatus,
+                  round,
+                  homeScore,
+                  awayScore,
+                },
+                select: { id: true },
+              });
+              updated++;
+            } else {
+              await tx.match.create({
+                data: {
+                  slug: uniqueMatchSlug,
+                  sofascoreId,
+                  date: matchDate,
+                  startTimestamp: event.startTimestamp,
+                  status: matchStatus,
+                  round,
+                  isHomeGame,
+                  homeScore,
+                  awayScore,
+                  teamContext,
+                  seasonId: activeSeason.id,
+                  tournamentId: tournament.id,
+                  opponentId: opponent.id,
+                },
+                select: { id: true },
+              });
+              created++;
+            }
           }
 
-          const sofascoreId = event.id;
-          const matchStatus = mapMatchStatus(event.status.type);
-          const round = event.roundInfo?.round || null;
-          const homeScore = event.homeScore?.current ?? null;
-          const awayScore = event.awayScore?.current ?? null;
-          const uniqueMatchSlug = `${event.slug}-${sofascoreId}`;
+          return {
+            createdCount: created,
+            updatedCount: updated,
+            skippedCount: skipped,
+          };
+        },
+        { maxWait: 10000, timeout: 30000 },
+      );
 
-          const existingMatch = await tx.match.findUnique({
-            where: { sofascoreId },
-          });
+    if (createdCount > 0 || updatedCount > 0) {
+      LOCALES.forEach((locale) => {
+        revalidatePath(`/${locale}/admin`);
+        revalidatePath(`/${locale}/admin/tournaments/matches`);
+        revalidatePath(`/${locale}/matches`, "layout");
+        revalidatePath(`/${locale}`);
+      });
+    }
 
-          if (existingMatch) {
-            await tx.match.update({
-              where: { id: existingMatch.id },
-              data: {
-                slug: uniqueMatchSlug,
-                date: matchDate,
-                startTimestamp: event.startTimestamp,
-                status: matchStatus,
-                round,
-                homeScore,
-                awayScore,
-              },
-            });
-            updatedCount++;
-          } else {
-            await tx.match.create({
-              data: {
-                slug: uniqueMatchSlug,
-                sofascoreId,
-                date: matchDate,
-                startTimestamp: event.startTimestamp,
-                status: matchStatus,
-                round,
-                isHomeGame,
-                homeScore,
-                awayScore,
-                teamContext,
-                seasonId: activeSeason.id,
-                tournamentId: tournament.id,
-                opponentId: opponent.id,
-              },
-            });
-            createdCount++;
-          }
-        }
-      },
-      { maxWait: 10000, timeout: 30000 },
-    );
-    LOCALES.forEach((locale) => {
-      revalidatePath(`/${locale}/admin`);
-      revalidatePath(`/${locale}/admin/tournaments/matches`);
-      revalidatePath(`/${locale}/matches`);
-    });
     return {
       success: true,
       processed: allMatches.length,
