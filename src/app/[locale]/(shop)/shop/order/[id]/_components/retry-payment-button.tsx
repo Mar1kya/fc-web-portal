@@ -11,10 +11,9 @@ import { toast } from "sonner";
 type RetryPaymentButtonProps = {
     orderId: string;
     expiresAt: number;
-    token?: string;
 };
 
-export default function RetryPaymentButton({ orderId, expiresAt, token }: RetryPaymentButtonProps) {
+export default function RetryPaymentButton({ orderId, expiresAt }: RetryPaymentButtonProps) {
     const [isPending, startTransition] = useTransition();
     const t = useTranslations("Shop.OrderPage");
     const router = useRouter();
@@ -45,7 +44,7 @@ export default function RetryPaymentButton({ orderId, expiresAt, token }: RetryP
 
     const handlePayment = () => {
         startTransition(async () => {
-            const result = await retryPayment(orderId, token);
+            const result = await retryPayment(orderId);
 
             if (result?.error) {
                 if (result.error === "cancelled") {

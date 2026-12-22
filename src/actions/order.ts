@@ -7,11 +7,18 @@ import { OrderStatusEnum, Prisma } from "../../generated/prisma";
 import { stripe } from "@/lib/stripe";
 import { LOCALES } from "@/lib/constants";
 import { getTranslations } from "next-intl/server";
-import { verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
+import {
+  getGuestOrderCookie,
+  verifyGuestOrderToken,
+} from "@/lib/utils/guest-order-token";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
-import { getAdmin, getVerifiedAdmin } from "@/lib/dal";
-import { guestTokenSchema, isPaidSchema, manualOrderStatusSchema, orderIdSchema } from "@/lib/schemas";
-
+import { getVerifiedAdmin } from "@/lib/dal";
+import {
+  guestTokenSchema,
+  isPaidSchema,
+  manualOrderStatusSchema,
+  orderIdSchema,
+} from "@/lib/schemas";
 
 function revalidatePublicOrderPaths(orderId: string) {
   LOCALES.forEach((locale) => {
@@ -65,19 +72,30 @@ const allowedTransitions: Record<ManualOrderStatus, ManualOrderStatus[]> = {
 };
 
 export async function softDeleteOrder(id: string) {
-  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
+  if (!(await getVerifiedAdmin())) {
+    return { success: false, message: "Немає прав" };
+  }
+
+  const parsedId = orderIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return { success: false, message: "Некоректний ID замовлення" };
+  }
+  const validId = parsedId.data;
 
   try {
-    const order = await prisma.order.findUnique({
-      where: { id },
-      select: { status: true },
+    const existing = await prisma.order.findUnique({
+      where: { id: validId },
+      select: { status: true, deletedAt: true },
     });
-    if (!order) {
-      return { success: false, message: "Замовлення не знайдено" };
+    if (!existing || existing.deletedAt) {
+      return {
+        success: false,
+        message: "Замовлення не знайдено або воно вже приховане",
+      };
     }
     if (
-      order.status === "PENDING" ||
-      order.status === "CANCELLED_REFUND_PENDING"
+      existing.status === OrderStatusEnum.PENDING ||
+      existing.status === OrderStatusEnum.CANCELLED_REFUND_PENDING
     ) {
       return {
         success: false,
@@ -86,28 +104,63 @@ export async function softDeleteOrder(id: string) {
       };
     }
 
-    await prisma.order.update({
-      where: { id },
+    const archived = await prisma.order.updateMany({
+      where: {
+        id: validId,
+        deletedAt: null,
+        status: {
+          notIn: [
+            OrderStatusEnum.PENDING,
+            OrderStatusEnum.CANCELLED_REFUND_PENDING,
+          ],
+        },
+      },
       data: { deletedAt: new Date() },
     });
-    revalidateOrderPaths(id);
+
+    if (archived.count === 0) {
+      return {
+        success: false,
+        message: "Стан замовлення щойно змінився. Оновіть сторінку",
+      };
+    }
+
+    revalidateOrderPaths(validId);
     return { success: true, message: "Замовлення приховано" };
-  } catch {
+  } catch (error) {
+    console.error("softDeleteOrder error:", error);
     return { success: false, message: "Помилка видалення замовлення" };
   }
 }
 
 export async function restoreOrder(id: string) {
-  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
+  if (!(await getVerifiedAdmin())) {
+    return { success: false, message: "Немає прав" };
+  }
+
+  const parsedId = orderIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return { success: false, message: "Некоректний ID замовлення" };
+  }
+  const validId = parsedId.data;
 
   try {
-    await prisma.order.update({
-      where: { id },
+    const restored = await prisma.order.updateMany({
+      where: { id: validId, deletedAt: { not: null } },
       data: { deletedAt: null },
     });
-    revalidateOrderPaths(id);
+
+    if (restored.count === 0) {
+      return {
+        success: false,
+        message: "Замовлення не знайдено або воно вже активне",
+      };
+    }
+
+    revalidateOrderPaths(validId);
     return { success: true, message: "Замовлення відновлено" };
-  } catch {
+  } catch (error) {
+    console.error("restoreOrder error:", error);
     return { success: false, message: "Помилка відновлення замовлення" };
   }
 }
@@ -284,31 +337,48 @@ export async function updateOrderIsPaid(id: string, isPaid: boolean) {
 }
 
 export async function markRefundCompleted(id: string) {
-  if (!(await getAdmin())) return { success: false, message: "Немає прав" };
+  if (!(await getVerifiedAdmin())) {
+    return { success: false, message: "Немає прав" };
+  }
+
+  const parsedId = orderIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return { success: false, message: "Некоректний ID замовлення" };
+  }
+  const validId = parsedId.data;
 
   try {
-    const order = await prisma.order.findUnique({ where: { id } });
-    if (!order) {
-      return { success: false, message: "Замовлення не знайдено" };
-    }
-    if (order.status !== "CANCELLED_REFUND_PENDING") {
+    const updated = await prisma.order.updateMany({
+      where: {
+        id: validId,
+        deletedAt: null,
+        status: OrderStatusEnum.CANCELLED_REFUND_PENDING,
+      },
+      data: {
+        status: OrderStatusEnum.CANCELLED,
+        refundedAt: new Date(),
+        isPaid: false,
+      },
+    });
+
+    if (updated.count === 0) {
+      const existing = await prisma.order.findFirst({
+        where: { id: validId, deletedAt: null },
+        select: { status: true },
+      });
+      if (!existing) {
+        return { success: false, message: "Замовлення не знайдено" };
+      }
       return {
         success: false,
         message: "Замовлення не очікує підтвердження повернення",
       };
     }
 
-    await prisma.order.update({
-      where: { id },
-      data: {
-        status: "CANCELLED",
-        refundedAt: new Date(),
-        isPaid: false,
-      },
-    });
-    revalidateOrderPaths(id);
+    revalidateOrderPaths(validId);
     return { success: true, message: "Повернення коштів підтверджено" };
-  } catch {
+  } catch (error) {
+    console.error("markRefundCompleted error:", error);
     return { success: false, message: "Помилка підтвердження повернення" };
   }
 }
@@ -402,7 +472,13 @@ async function restoreStockAndCancel(
     async (tx) => {
       const order = await tx.order.findUnique({
         where: { id: orderId },
-        include: { orderItems: true },
+        select: {
+          status: true,
+          stockRestored: true,
+          orderItems: {
+            select: { variantId: true, quantity: true },
+          },
+        },
       });
 
       if (!order) return;
@@ -412,12 +488,23 @@ async function restoreStockAndCancel(
       if (shouldIncrementStock) {
         for (const item of order.orderItems) {
           if (item.variantId) {
-            await tx.productVariant.update({
+            await tx.productVariant.updateMany({
               where: { id: item.variantId },
               data: { stock: { increment: item.quantity } },
             });
           }
         }
+      }
+
+      if (order.status !== OrderStatusEnum.CANCELLED_REFUND_PENDING) {
+        if (shouldIncrementStock) {
+          await tx.order.update({
+            where: { id: orderId },
+            data: { stockRestored: true },
+            select: { id: true },
+          });
+        }
+        return;
       }
 
       await tx.order.update({
@@ -435,6 +522,7 @@ async function restoreStockAndCancel(
             : {}),
           ...(refunded ? { refundedAt: new Date(), isPaid: false } : {}),
         },
+        select: { id: true },
       });
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
@@ -444,10 +532,8 @@ async function restoreStockAndCancel(
 async function cancelOrder(
   orderId: string,
   actor: CancelActor,
-  guestToken?: string,
 ): Promise<CancelOrderState> {
   const t = await getTranslations("Shop.OrderPage");
-
   const parsedOrderId = orderIdSchema.safeParse(orderId);
   if (!parsedOrderId.success) {
     return { success: false, message: t("Cancel.notFound") };
@@ -462,7 +548,8 @@ async function cancelOrder(
         return { success: false, message: "Немає прав" };
       }
     } else if (actor === "GUEST") {
-      const parsedToken = guestTokenSchema.safeParse(guestToken);
+      const cookieToken = await getGuestOrderCookie(validOrderId);
+      const parsedToken = guestTokenSchema.safeParse(cookieToken);
       if (
         !parsedToken.success ||
         !verifyGuestOrderToken(validOrderId, parsedToken.data)
@@ -513,15 +600,20 @@ async function cancelOrder(
       return { success: false, message: t("Cancel.cannotCancel") };
     }
 
-    // Оптимістичний lock: усуває TOCTOU за status, isPaid та deletedAt
     const claim = await prisma.order.updateMany({
       where: {
         id: validOrderId,
         deletedAt: null,
         status: order.status,
         isPaid: order.isPaid,
+        ...(actor === "USER" ? { userId: verifiedUserId } : {}),
+        ...(actor === "GUEST" ? { userId: null } : {}),
       },
-      data: { status: OrderStatusEnum.CANCELLED_REFUND_PENDING },
+      data: {
+        status: OrderStatusEnum.CANCELLED_REFUND_PENDING,
+        cancelledBy: actor,
+        cancelledAt: new Date(),
+      },
     });
 
     if (claim.count === 0) {
@@ -551,8 +643,12 @@ async function cancelOrder(
                 typeof stripeSession.payment_intent === "string"
                   ? stripeSession.payment_intent
                   : (stripeSession.payment_intent?.id ?? paymentIntentId);
-            } else {
+            } else if (stripeSession.status === "expired") {
               stripeVerifiedUnpaid = true;
+            } else {
+              console.warn(
+                `[cancelOrder] Stripe session ${order.stripeSessionId} is still ${stripeSession.status} (${stripeSession.payment_status})`,
+              );
             }
           } catch (retrieveErr) {
             console.error("Stripe retrieve during cancel failed:", retrieveErr);
@@ -652,7 +748,6 @@ export async function cancelOrderByUser(
 
 export async function cancelOrderByGuestToken(
   orderId: string,
-  guestToken: string,
 ): Promise<CancelOrderState> {
-  return cancelOrder(orderId, "GUEST", guestToken);
+  return cancelOrder(orderId, "GUEST");
 }

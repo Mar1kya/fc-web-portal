@@ -14,7 +14,7 @@ import { CartItem } from "@/store/useCartStore";
 import { stripe } from "@/lib/stripe";
 import { getTranslation } from "@/lib/utils/get-translation";
 import { Prisma } from "../../generated/prisma";
-import { generateGuestOrderToken } from "@/lib/utils/guest-order-token";
+import { setGuestOrderCookie } from "@/lib/utils/guest-order-token";
 import { revalidatePath, updateTag } from "next/cache";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
 import {
@@ -280,7 +280,8 @@ export async function processCheckout(
             email: email.toLowerCase().trim(),
             phone,
             city,
-            postalCode: validDeliveryMethod === "courier" ? "" : postalCode || "",
+            postalCode:
+              validDeliveryMethod === "courier" ? "" : postalCode || "",
             address: finalAddress,
             orderItems: {
               create: resolvedLines.map((line) => ({
@@ -307,19 +308,18 @@ export async function processCheckout(
 
     revalidateCheckoutPaths();
 
-    const appUrl = process.env.AUTH_URL || "http://localhost:3000";
-
+    const appUrl = (process.env.AUTH_URL || "http://localhost:3000").replace(
+      /\/+$/,
+      "",
+    );
     const isGuestOrder = !activeUser?.id;
-    const guestToken = isGuestOrder
-      ? generateGuestOrderToken(order.order.id)
-      : null;
-    const tokenQuery = guestToken
-      ? `?token=${encodeURIComponent(guestToken)}`
-      : "";
 
     if (validPaymentMethod === "cod") {
+      if (isGuestOrder) {
+        await setGuestOrderCookie(order.order.id);
+      }
       redirect({
-        href: `/shop/order/${order.order.id}${tokenQuery}`,
+        href: `/shop/order/${order.order.id}`,
         locale: locale,
       });
     } else {
@@ -356,7 +356,7 @@ export async function processCheckout(
       });
 
       let checkoutUrl: string;
-let createdStripeSessionId: string | null = null;
+      let createdStripeSessionId: string | null = null;
 
       try {
         const stripeSession = await stripe.checkout.sessions.create({
@@ -365,8 +365,8 @@ let createdStripeSessionId: string | null = null;
           billing_address_collection: "auto",
           line_items,
           expires_at: Math.floor(Date.now() / 1000) + 30 * 60 + 60,
-          success_url: `${appUrl}/${locale}/shop/order/${order.order.id}${tokenQuery}`,
-          cancel_url: `${appUrl}/${locale}/shop/order/${order.order.id}${tokenQuery}`,
+          success_url: `${appUrl}/${locale}/shop/order/${order.order.id}`,
+          cancel_url: `${appUrl}/${locale}/shop/order/${order.order.id}`,
           metadata: {
             orderId: order.order.id,
           },
@@ -426,6 +426,9 @@ let createdStripeSessionId: string | null = null;
         );
         revalidateCheckoutPaths();
         throw stripeError;
+      }
+      if (isGuestOrder) {
+        await setGuestOrderCookie(order.order.id);
       }
 
       nativeRedirect(checkoutUrl);

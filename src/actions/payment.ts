@@ -5,12 +5,20 @@ import { stripe } from "@/lib/stripe";
 import { redirect as nativeRedirect } from "next/navigation";
 import { getLocale } from "next-intl/server";
 import { getTranslation } from "@/lib/utils/get-translation";
+import { systemCancelExpiredOrder } from "@/lib/orders/system-cancel";
 import {
-  systemCancelExpiredOrder,
-} from "@/lib/orders/system-cancel";
-import { verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
+  getGuestOrderCookie,
+  verifyGuestOrderToken,
+} from "@/lib/utils/guest-order-token";
 import { revalidatePath, updateTag } from "next/cache";
-import { LOCALES, PAYMENT_WINDOW_MS, RETRY_IP_LIMIT, RETRY_IP_WINDOW_MS, RETRY_ORDER_LIMIT, RETRY_ORDER_WINDOW_MS } from "@/lib/constants";
+import {
+  LOCALES,
+  PAYMENT_WINDOW_MS,
+  RETRY_IP_LIMIT,
+  RETRY_IP_WINDOW_MS,
+  RETRY_ORDER_LIMIT,
+  RETRY_ORDER_WINDOW_MS,
+} from "@/lib/constants";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
 import { guestTokenSchema, orderIdSchema } from "@/lib/schemas";
 import {
@@ -50,16 +58,12 @@ function revalidateExpiredOrderPaths(orderId: string) {
   });
 }
 
-export async function retryPayment(orderId: string, guestToken?: string) {
+export async function retryPayment(orderId: string) {
   const parsedOrderId = orderIdSchema.safeParse(orderId);
   if (!parsedOrderId.success) {
     return { error: "notFound" };
   }
   const validOrderId = parsedOrderId.data;
-
-  const parsedToken =
-    guestToken !== undefined ? guestTokenSchema.safeParse(guestToken) : null;
-  const validGuestToken = parsedToken?.success ? parsedToken.data : undefined;
 
   try {
     const ip = await getClientIp();
@@ -93,8 +97,15 @@ export async function retryPayment(orderId: string, guestToken?: string) {
       if (!activeUser || order.userId !== activeUser.id) {
         return { error: "notFound" };
       }
-    } else if (!verifyGuestOrderToken(validOrderId, validGuestToken)) {
-      return { error: "notFound" };
+    } else {
+      const cookieToken = await getGuestOrderCookie(validOrderId);
+      const parsedToken = guestTokenSchema.safeParse(cookieToken);
+      if (
+        !parsedToken.success ||
+        !verifyGuestOrderToken(validOrderId, parsedToken.data)
+      ) {
+        return { error: "notFound" };
+      }
     }
 
     const orderLimit = await checkRateLimit(
@@ -187,11 +198,10 @@ export async function retryPayment(orderId: string, guestToken?: string) {
       };
     });
 
-    const appUrl = process.env.AUTH_URL || "http://localhost:3000";
-    const tokenQuery =
-      !order.userId && validGuestToken
-        ? `?token=${encodeURIComponent(validGuestToken)}`
-        : "";
+    const appUrl = (process.env.AUTH_URL || "http://localhost:3000").replace(
+      /\/+$/,
+      "",
+    );
 
     const stripeSession = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
@@ -199,8 +209,8 @@ export async function retryPayment(orderId: string, guestToken?: string) {
       billing_address_collection: "auto",
       line_items,
       expires_at: Math.floor(Date.now() / 1000) + 30 * 60 + 60,
-      success_url: `${appUrl}/${locale}/shop/order/${order.id}${tokenQuery}`,
-      cancel_url: `${appUrl}/${locale}/shop/order/${order.id}${tokenQuery}`,
+      success_url: `${appUrl}/${locale}/shop/order/${order.id}`,
+      cancel_url: `${appUrl}/${locale}/shop/order/${order.id}`,
       metadata: {
         orderId: order.id,
       },

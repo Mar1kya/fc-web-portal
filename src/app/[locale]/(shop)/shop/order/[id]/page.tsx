@@ -1,19 +1,19 @@
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/auth";
-import { notFound } from "next/navigation";
+import { notFound, redirect as nativeRedirect } from "next/navigation";
 import { getLocale, getTranslations } from "next-intl/server";
 import { Badge } from "@/components/ui/badge";
 import { Clock, ShoppingBag } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { maskEmail } from "@/lib/utils/mask-data";
-import { verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
+import { getGuestOrderCookie, verifyGuestOrderToken } from "@/lib/utils/guest-order-token";
 import ClearCartTrigger from "./_components/clear-cart-trigger";
 import OrderGuestBanner from "./_components/order-guest-banner";
 import OrderDetails from "./_components/order-details";
 import RetryPaymentButton from "./_components/retry-payment-button";
-import { getPaymentBadgeConfig, NON_CANCELLABLE_STATUSES, statusColors } from "@/lib/constants";
+import { getPaymentBadgeConfig, NON_CANCELLABLE_STATUSES, PAYMENT_WINDOW_MS, statusColors } from "@/lib/constants";
 import { formatOrderDateTime } from "@/lib/utils/format-date";
 import CancelOrderDialog from "./_components/cancel-order-dialog";
+import { getVerifiedUser } from "@/lib/dal";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
     const { id } = await params;
@@ -40,22 +40,43 @@ export default async function OrderPage({
     const { token } = await searchParams;
     const t = await getTranslations("Shop.OrderPage");
 
-    const order = await prisma.order.findUnique({
-        where: { id },
+    const order = await prisma.order.findFirst({
+        where: { id, deletedAt: null },
         include: {
             orderItems: {
                 include: {
-                    product: { include: { translations: true, media: true } }
-                }
-            }
-        }
+                    product: {
+                        include: {
+                            translations: true,
+                            media: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
+                        },
+                    },
+                },
+            },
+        },
     });
 
     if (!order) notFound();
 
-    const session = await auth();
-    const isOwner = !!order.userId && session?.user?.id === order.userId;
-    const isGuestOwner = !order.userId && verifyGuestOrderToken(order.id, token);
+    const activeUser = await getVerifiedUser();
+    const isOwner = !!order.userId && activeUser?.id === order.userId;
+
+    const cookieToken = !order.userId
+        ? await getGuestOrderCookie(order.id)
+        : undefined;
+    const isGuestOwner =
+        !order.userId && verifyGuestOrderToken(order.id, cookieToken);
+
+    if (!order.userId && token) {
+        if (isGuestOwner) {
+            nativeRedirect(`/${locale}/shop/order/${order.id}`);
+        }
+        if (verifyGuestOrderToken(order.id, token)) {
+            nativeRedirect(
+                `/api/orders/${order.id}/guest-access?token=${encodeURIComponent(token)}&locale=${encodeURIComponent(locale)}`,
+            );
+        }
+    }
 
     if (!isOwner && !isGuestOwner) notFound();
 
@@ -66,15 +87,14 @@ export default async function OrderPage({
 
     const NON_RETRYABLE = ["CANCELLED", "CANCELLED_REFUND_PENDING"];
     if (!order.isPaid && isCardPayment && !NON_RETRYABLE.includes(currentStatus)) {
-        const timeLimitMs = 30 * 60 * 1000;
         // eslint-disable-next-line react-hooks/purity
         const timePassedMs = Date.now() - order.createdAt.getTime();
 
-        if (timePassedMs >= timeLimitMs) {
+        if (timePassedMs >= PAYMENT_WINDOW_MS) {
             currentStatus = "CANCELLED";
         } else {
             showRetryButton = true;
-            expiresAt = order.createdAt.getTime() + timeLimitMs;
+            expiresAt = order.createdAt.getTime() + PAYMENT_WINDOW_MS;
         }
     }
 
@@ -139,13 +159,15 @@ export default async function OrderPage({
                             <RetryPaymentButton
                                 orderId={order.id}
                                 expiresAt={expiresAt}
-                                token={isGuestOwner ? token : undefined}
                             />
                         </div>
                     )}
                     {canCancel && (
                         <div className="w-full md:w-auto">
-                            <CancelOrderDialog orderId={order.id} token={isGuestOwner ? token : undefined} />
+                            <CancelOrderDialog
+                                orderId={order.id}
+                                isGuest={isGuestOwner}
+                            />
                         </div>
                     )}
                 </div>
@@ -156,7 +178,7 @@ export default async function OrderPage({
                     <p>{t("paymentPendingNotice")}</p>
                 </div>
             )}
-            {!order.userId && !session && (
+            {!order.userId && !activeUser && (
                 <OrderGuestBanner email={maskEmail(order.email)} />
             )}
             <OrderDetails order={order} />

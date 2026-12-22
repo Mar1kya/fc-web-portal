@@ -18,15 +18,14 @@ import { cancelOrderByUser, cancelOrderByGuestToken } from "@/actions/order";
 
 type CancelOrderDialogProps = {
     orderId: string;
-    token?: string;
+    isGuest?: boolean;
 };
-
-export default function CancelOrderDialog({ orderId, token }: CancelOrderDialogProps) {
+export default function CancelOrderDialog({ orderId, isGuest }: CancelOrderDialogProps) {
     const t = useTranslations("Shop.OrderPage.Cancel");
     const [open, setOpen] = useState(false);
 
-    const boundAction = token
-        ? cancelOrderByGuestToken.bind(null, orderId, token)
+    const boundAction = isGuest
+        ? cancelOrderByGuestToken.bind(null, orderId)
         : cancelOrderByUser.bind(null, orderId);
 
     const [state, actionFn, isPending] = useActionState(boundAction, undefined);
