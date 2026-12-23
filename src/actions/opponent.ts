@@ -2,7 +2,6 @@
 
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/auth";
 import { revalidatePath } from "next/cache";
 import { LOCALES, MAX_SLUG_BASE_LENGTH } from "@/lib/constants";
 import slugify from "slugify";

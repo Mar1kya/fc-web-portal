@@ -34,12 +34,6 @@ type SofaScoreEvent = {
   };
 };
 
-type SofaScorePageResponse = {
-  events?: SofaScoreEvent[];
-  hasNextPage?: boolean;
-  error?: unknown;
-};
-
 export type MatchSyncResult =
   | {
       success: true;

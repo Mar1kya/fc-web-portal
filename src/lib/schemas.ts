@@ -10,8 +10,12 @@ import {
 import {
   ALLOWED_IMAGE_HOSTS,
   ALLOWED_OPPONENT_LOGO_HOSTS,
+  ISO_DATE_ONLY_RE,
+  ISO_DATETIME_RE,
   MIN_NAME_LENGTH,
   MIN_PASSWORD_LENGTH,
+  POSITIVE_INT_STR_RE,
+  POSTGRES_INT4_MAX,
 } from "./constants";
 import {
   Demographic,
@@ -55,19 +59,47 @@ export const createRegisterSchema = (
     password: zPassword(t("weakPassword", { min: MIN_PASSWORD_LENGTH })),
   });
 
+const zOptionalProfileImageUrl = (message: string) =>
+  z
+    .string()
+    .trim()
+    .max(2048, message)
+    .nullish()
+    .transform((val, ctx) => {
+      if (!val) return null;
+      try {
+        const parsed = new URL(val);
+        if (
+          parsed.protocol !== "https:" ||
+          !ALLOWED_IMAGE_HOSTS.has(parsed.hostname)
+        ) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+          return z.NEVER;
+        }
+        return val;
+      } catch {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+        return z.NEVER;
+      }
+    });
+
 export const createProfileSchema = (
   t: (key: string, values?: Record<string, string | number>) => string,
 ) => {
   return z
     .object({
-      name: z.string().min(MIN_NAME_LENGTH, t("nameTooShort")),
-      image: z.string().nullish(),
-      currentPassword: z.string().optional(),
+      name: z
+        .string()
+        .trim()
+        .min(MIN_NAME_LENGTH, t("nameTooShort"))
+        .max(100, t("nameTooLong")),
+      image: zOptionalProfileImageUrl(t("invalidImageUrl")),
+      currentPassword: z.string().max(128, t("invalidData")).optional(),
       newPassword: z.preprocess(
         (val) => (val === "" ? undefined : val),
         zPassword(t("weakPassword", { min: MIN_PASSWORD_LENGTH })).optional(),
       ),
-      confirmPassword: z.string().optional(),
+      confirmPassword: z.string().max(128, t("invalidData")).optional(),
     })
     .refine(
       (data) => {
@@ -282,19 +314,113 @@ export const createCoachSchema = z.object({
   nationality: z.string().max(10).optional(),
 });
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (
+    year < 1900 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return false;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+const zOptionalSofascoreId = (invalidMsg: string, rangeMsg: string) =>
+  z
+    .union([z.number(), z.string()])
+    .nullable()
+    .optional()
+    .transform((val, ctx) => {
+      if (val === undefined || val === null) return null;
+      let num: number;
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (!trimmed) return null;
+        if (!POSITIVE_INT_STR_RE.test(trimmed)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: invalidMsg });
+          return z.NEVER;
+        }
+        num = Number(trimmed);
+      } else {
+        num = val;
+      }
+
+      if (!Number.isFinite(num) || !Number.isInteger(num)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: invalidMsg });
+        return z.NEVER;
+      }
+      if (num < 1 || num > POSTGRES_INT4_MAX) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: rangeMsg });
+        return z.NEVER;
+      }
+      return num;
+    });
+
+const zStrictSeasonDate = (requiredMsg: string, invalidMsg: string) =>
+  z
+    .string({ required_error: requiredMsg })
+    .trim()
+    .min(1, requiredMsg)
+    .transform((str, ctx) => {
+      const dateOnly = ISO_DATE_ONLY_RE.exec(str);
+      if (dateOnly) {
+        const year = Number(dateOnly[1]);
+        const month = Number(dateOnly[2]);
+        const day = Number(dateOnly[3]);
+        if (!isValidCalendarDate(year, month, day)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: invalidMsg });
+          return z.NEVER;
+        }
+        return new Date(Date.UTC(year, month - 1, day));
+      }
+
+      const dateTime = ISO_DATETIME_RE.exec(str);
+      if (dateTime) {
+        const year = Number(dateTime[1]);
+        const month = Number(dateTime[2]);
+        const day = Number(dateTime[3]);
+        const parsed = new Date(str);
+        if (
+          !isValidCalendarDate(year, month, day) ||
+          Number.isNaN(parsed.getTime())
+        ) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: invalidMsg });
+          return z.NEVER;
+        }
+        return parsed;
+      }
+
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: invalidMsg });
+      return z.NEVER;
+    });
+
 export const seasonSchema = z
   .object({
-    name: z.string().min(4, "Назва обов'язкова (наприклад: 2025/2026)"),
-    sofascoreId: z.coerce.number().nullable().optional(),
-    startDate: z
-      .string({ required_error: "Оберіть дату початку" })
-      .min(1, "Оберіть дату початку")
-      .transform((str) => new Date(str)),
-    endDate: z
-      .string({ required_error: "Оберіть дату завершення" })
-      .min(1, "Оберіть дату завершення")
-      .transform((str) => new Date(str)),
-
+    name: z
+      .string()
+      .trim()
+      .min(4, "Назва обов'язкова (наприклад: 2025/2026)")
+      .max(100, "Назва занадто довга (макс. 100 символів)"),
+    sofascoreId: zOptionalSofascoreId(
+      "SofaScore ID має бути цілим числом",
+      "SofaScore ID має бути в межах від 1 до 2 147 483 647",
+    ),
+    startDate: zStrictSeasonDate(
+      "Оберіть дату початку",
+      "Некоректна дата початку (очікується РРРР-ММ-ДД, рік 1900–2100)",
+    ),
+    endDate: zStrictSeasonDate(
+      "Оберіть дату завершення",
+      "Некоректна дата завершення (очікується РРРР-ММ-ДД, рік 1900–2100)",
+    ),
     isActive: z.boolean().default(false),
   })
   .refine((data) => data.startDate <= data.endDate, {
