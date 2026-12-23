@@ -24,7 +24,7 @@ export default async function EditProductPage({
         where: { id, deletedAt: null },
         include: {
             translations: true,
-            media: { orderBy: { id: "asc" } },
+            media: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
             variants: { orderBy: { position: "asc" } },
             relatedPlayers: { select: { id: true, teamContext: true } },
         },

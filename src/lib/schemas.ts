@@ -1,5 +1,12 @@
 import z from "zod";
-import { zEmail, zPassword, zPhone } from "./utils/validations";
+import {
+  zEmail,
+  zOptionalPrice,
+  zPassword,
+  zPhone,
+  zStrictInt,
+  zStrictPrice,
+} from "./utils/validations";
 import {
   ALLOWED_IMAGE_HOSTS,
   ALLOWED_OPPONENT_LOGO_HOSTS,
@@ -530,44 +537,141 @@ export const categorySchema = z.object({
     .max(80, "Англійська назва занадто довга (макс. 80 символів)"),
 });
 
-export const productSchema = z.object({
-  name_uk: z.string().min(2, "Назва українською обов'язкова"),
-  name_en: z.string().min(2, "Назва англійською обов'язкова"),
-  description_uk: z.string().min(10, "Опис українською занадто короткий"),
-  description_en: z.string().min(10, "Опис англійською занадто короткий"),
-  categoryId: z.string().min(1, "Оберіть категорію"),
-  demographic: z.nativeEnum(Demographic).default(Demographic.UNISEX),
-  price: z.coerce.number().min(0.01, "Ціна має бути більшою за 0"),
-  salePrice: z.coerce.number().min(0).optional().nullable(),
-  isOnSale: z.boolean().default(false),
-  isFeatured: z.boolean().default(false),
-  isArchived: z.boolean().default(false),
-  color: z.string().optional().nullable(),
-  apparelType: z.string().optional().nullable(),
-  seasonYear: z.string().optional().nullable(),
-  matchType: z.string().optional().nullable(),
-  relatedPlayerIds: z.array(z.string()).optional(),
-  mediaUrls: z.array(z.string()).optional(),
-  variants: z
-    .array(
-      z.object({
-        size: z.string().min(1, "Вкажіть розмір"),
-        stock: z.coerce.number().min(0, "Залишок не може бути від'ємним"),
-        sku: z.string().optional().nullable(),
-      }),
-    )
-    .min(1, "Додайте хоча б один розмір")
-    .refine(
-      (variants) => {
-        const sizes = variants.map((v) => v.size.toUpperCase().trim());
-        return sizes.length === new Set(sizes).size;
-      },
-      {
-        message:
-          "У товарі є дублікати розмірів. Кожен розмір можна додати лише один раз.",
-      },
-    ),
+const productVariantSchema = z.object({
+  size: z
+    .string()
+    .trim()
+    .min(1, "Вкажіть розмір")
+    .max(32, "Назва розміру занадто довга")
+    .transform((val) => val.toUpperCase()),
+  stock: zStrictInt(
+    0,
+    1_000_000,
+    "Вкажіть коректний залишок",
+    "Залишок має бути цілим числом від 0 до 1 000 000",
+  ),
+  sku: zOptionalTrimmedString(64, "SKU занадто довгий"),
 });
+
+export const productSchema = z
+  .object({
+    name_uk: z
+      .string()
+      .trim()
+      .min(2, "Назва українською обов'язкова")
+      .max(200, "Назва занадто довга (макс. 200 символів)"),
+    name_en: z
+      .string()
+      .trim()
+      .min(2, "Назва англійською обов'язкова")
+      .max(200, "Англійська назва занадто довга (макс. 200 символів)"),
+    description_uk: z
+      .string()
+      .trim()
+      .min(10, "Опис українською занадто короткий")
+      .max(50_000, "Опис українською занадто довгий"),
+    description_en: z
+      .string()
+      .trim()
+      .min(10, "Опис англійською занадто короткий")
+      .max(50_000, "Опис англійською занадто довгий"),
+    categoryId: entityIdSchema,
+    demographic: z.nativeEnum(Demographic).default(Demographic.UNISEX),
+    price: zStrictPrice(
+      0.01,
+      99_999_999.99,
+      "Вкажіть коректну ціну (до 2 знаків після коми)",
+      "Ціна має бути від 0.01 до 99 999 999.99",
+    ),
+    salePrice: zOptionalPrice(
+      99_999_999.99,
+      "Вкажіть коректну акційну ціну (до 2 знаків після коми)",
+      "Акційна ціна має бути від 0 до 99 999 999.99",
+    ),
+    isOnSale: z.boolean().default(false),
+    isFeatured: z.boolean().default(false),
+    isArchived: z.boolean().default(false),
+    color: zOptionalTrimmedString(64, "Некоректний ідентифікатор кольору"),
+    apparelType: zOptionalTrimmedString(64, "Некоректний ідентифікатор типу"),
+    seasonYear: zOptionalTrimmedString(32, "Сезон/рік занадто довгий"),
+    matchType: zOptionalTrimmedString(64, "Тип форми занадто довгий"),
+    relatedPlayerIds: z
+      .array(entityIdSchema)
+      .max(50, "Максимум 50 пов'язаних гравців")
+      .optional()
+      .transform((ids) => (ids ? [...new Set(ids)] : [])),
+    mediaUrls: z
+      .array(zSafeImageUrl("Некоректне посилання на зображення"))
+      .max(5, "Максимум 5 зображень")
+      .optional()
+      .transform((urls) => (urls ? [...new Set(urls)] : [])),
+    variants: z
+      .array(productVariantSchema)
+      .min(1, "Додайте хоча б один розмір")
+      .max(30, "Максимум 30 варіантів розміру")
+      .superRefine((variants, ctx) => {
+        const seenSizes = new Set<string>();
+        const seenSkus = new Set<string>();
+
+        variants.forEach((variant, idx) => {
+          if (seenSizes.has(variant.size)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: [idx, "size"],
+              message:
+                "У товарі є дублікати розмірів. Кожен розмір можна додати лише один раз.",
+            });
+          } else {
+            seenSizes.add(variant.size);
+          }
+
+          if (variant.sku) {
+            if (seenSkus.has(variant.sku)) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: [idx, "sku"],
+                message: `Дублікат SKU "${variant.sku}" у межах товару.`,
+              });
+            } else {
+              seenSkus.add(variant.sku);
+            }
+          }
+        });
+      }),
+  })
+  .superRefine((data, ctx) => {
+    if (extractVisibleText(data.description_uk).length < 10) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["description_uk"],
+        message: "Опис українською має містити мінімум 10 символів",
+      });
+    }
+    if (extractVisibleText(data.description_en).length < 10) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["description_en"],
+        message: "Опис англійською має містити мінімум 10 символів",
+      });
+    }
+    if (data.isOnSale) {
+      if (data.salePrice === null || data.salePrice <= 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["salePrice"],
+          message: "Вкажіть акційну ціну більшу за 0",
+        });
+      } else if (
+        Math.round(data.salePrice * 100) >= Math.round(data.price * 100)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["salePrice"],
+          message: "Акційна ціна повинна бути меншою за звичайну ціну",
+        });
+      }
+    }
+  });
 
 export const colorSchema = z.object({
   name_uk: z

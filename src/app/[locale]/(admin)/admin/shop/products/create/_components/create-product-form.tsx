@@ -33,11 +33,10 @@ type CreateProductFormProps = {
     apparelTypes: ApparelTypeOption[];
 }
 
-
 type VariantItem = {
     id: string;
     size: string;
-    stock: number;
+    stock: number | "";
     sku: string;
 }
 
@@ -420,7 +419,21 @@ export function CreateProductForm({ categories, players, colors, apparelTypes }:
                                         </div>
                                         <div className="space-y-1 w-full sm:w-1/3">
                                             <Label>Залишок (шт.) <span className="text-red-500">*</span></Label>
-                                            <Input type="number" min={0} value={variant.stock} onChange={e => updateVariant(idx, 'stock', Number(e.target.value))} disabled={isPending} />
+                                            <Input
+                                                type="number"
+                                                min={0}
+                                                step={1}
+                                                inputMode="numeric"
+                                                value={variant.stock}
+                                                onChange={(e) =>
+                                                    updateVariant(
+                                                        idx,
+                                                        "stock",
+                                                        e.target.value === "" ? "" : Number(e.target.value),
+                                                    )
+                                                }
+                                                disabled={isPending}
+                                            />
                                         </div>
                                         <div className="space-y-1 w-full sm:w-1/3">
                                             <Label>Артикул / SKU (Опц.)</Label>
@@ -443,6 +456,9 @@ export function CreateProductForm({ categories, players, colors, apparelTypes }:
                             <CardDescription>Завантажте зображення (макс. 5 шт). Перше фото буде використано як обкладинка.</CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-4">
+                            {state?.errors?.mediaUrls && (
+                                <p className="text-red-500 text-sm">{state.errors.mediaUrls[0]}</p>
+                            )}
                             {mediaUrls.length > 0 && (
                                 <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3">
                                     {mediaUrls.map((url, idx) => (

@@ -55,10 +55,10 @@ type EditProductFormProps = {
 }
 
 type VariantItem = {
-    id: string
-    size: string
-    stock: number
-    sku: string
+    id: string;
+    size: string;
+    stock: number | "";
+    sku: string;
 }
 
 export function EditProductForm({ initialData, categories, players, colors, apparelTypes }: EditProductFormProps) {
@@ -385,6 +385,7 @@ export function EditProductForm({ initialData, categories, players, colors, appa
                                 <Select value={color} onValueChange={setColor} disabled={isPending}>
                                     <SelectTrigger><SelectValue placeholder="Оберіть колір" /></SelectTrigger>
                                     <SelectContent>
+                                        <SelectItem value="none">Без кольору</SelectItem>
                                         {colors.map((c) => (
                                             <SelectItem key={c.id} value={c.id}>
                                                 <span className="flex items-center gap-2">
@@ -554,8 +555,16 @@ export function EditProductForm({ initialData, categories, players, colors, appa
                                             <Input
                                                 type="number"
                                                 min={0}
+                                                step={1}
+                                                inputMode="numeric"
                                                 value={variant.stock}
-                                                onChange={(e) => updateVariant(idx, "stock", Number(e.target.value))}
+                                                onChange={(e) =>
+                                                    updateVariant(
+                                                        idx,
+                                                        "stock",
+                                                        e.target.value === "" ? "" : Number(e.target.value),
+                                                    )
+                                                }
                                                 disabled={isPending}
                                             />
                                         </div>
@@ -593,6 +602,9 @@ export function EditProductForm({ initialData, categories, players, colors, appa
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-4">
+                            {state?.errors?.mediaUrls && (
+                                <p className="text-red-500 text-sm">{state.errors.mediaUrls[0]}</p>
+                            )}
                             {mediaUrls.length > 0 && (
                                 <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3">
                                     {mediaUrls.map((url, idx) => (
