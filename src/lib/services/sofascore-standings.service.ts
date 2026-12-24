@@ -9,7 +9,7 @@ import { sofascoreSeasonRowSchema } from "../schemas";
 type SofascoreSeasonRow = z.infer<typeof sofascoreSeasonRowSchema>;
 
 function normalizeSeasonYear(rawYear: string): string {
-  return rawYear.trim().replace(/-/g, "/");
+  return rawYear.trim().replace(/\s*[-/]\s*/g, "/");
 }
 
 function findMatchingSofascoreSeason(
@@ -25,6 +25,7 @@ function findMatchingSofascoreSeason(
     const splitCandidates = new Set([
       `${startShort}/${endShort}`,
       `${startFull}/${endFull}`,
+      `${startFull}/${endShort}`,
     ]);
 
     const splitMatch = seasons.find((s) =>
@@ -38,9 +39,7 @@ function findMatchingSofascoreSeason(
     );
   }
 
-  return seasons.find(
-    (s) => normalizeSeasonYear(s.year) === String(startFull),
-  );
+  return seasons.find((s) => normalizeSeasonYear(s.year) === String(startFull));
 }
 
 export async function resolveSofascoreSeasonId(

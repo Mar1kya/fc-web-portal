@@ -39,7 +39,7 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
     const [roleEn, setRoleEn] = useState(txEn?.role || "");
     const [bioEn, setBioEn] = useState(txEn?.bio || "");
     const [teamContext, setTeamContext] = useState<TeamContext>(coach.teamContext);
-    const [nationality, setNationality] = useState<string>(coach.nationality || "UKR");
+    const [nationality, setNationality] = useState<string>(coach.nationality || "")
     const [birthDate, setBirthDate] = useState<string>(formattedBirthDate);
     const [avatarUrl, setAvatarUrl] = useState(coach.avatar || "");
     const [mediaUrls, setMediaUrls] = useState<string[]>(coach.media.map(m => m.url));
@@ -52,9 +52,9 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
         role_en: roleEn,
         bio_en: bioEn,
         teamContext,
-        nationality,
-        birthDate: birthDate ? new Date(birthDate) : undefined,
-        avatarUrl,
+        nationality: nationality || null,
+        birthDate: birthDate || null,
+        avatarUrl: avatarUrl || null,
         mediaUrls,
     };
 
@@ -111,6 +111,7 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
                         <div className="space-y-2 pt-2">
                             <Label className="text-base font-semibold">Біографія</Label>
                             <RichTextEditor value={bioUk} onChange={setBioUk} disabled={isPending} />
+                            {state?.errors?.bio_uk && <p className="text-red-500 text-sm">{state.errors.bio_uk[0]}</p>}
                         </div>
                     </TabsContent>
                     <TabsContent value="en" className="space-y-4 outline-none">
@@ -124,6 +125,7 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
                                     className="text-lg"
                                     disabled={isPending}
                                 />
+                                {state?.errors?.name_en && <p className="text-red-500 text-sm">{state.errors.name_en[0]}</p>}
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="role_en" className="text-base font-semibold">Посада (Англійська)</Label>
@@ -134,11 +136,13 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
                                     className="text-lg"
                                     disabled={isPending}
                                 />
+                                {state?.errors?.role_en && <p className="text-red-500 text-sm">{state.errors.role_en[0]}</p>}
                             </div>
                         </div>
                         <div className="space-y-2 pt-2">
                             <Label className="text-base font-semibold">Біографія (Англійська)</Label>
                             <RichTextEditor value={bioEn} onChange={setBioEn} disabled={isPending} />
+                            {state?.errors?.bio_en && <p className="text-red-500 text-sm">{state.errors.bio_en[0]}</p>}
                         </div>
                     </TabsContent>
                 </Tabs>
@@ -202,6 +206,9 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
                                     }}
                                 />
                             )}
+                            {state?.errors?.avatarUrl && (
+                                <p className="text-red-500 text-xs">{state.errors.avatarUrl[0]}</p>
+                            )}
                         </CardContent>
                     </Card>
                     <Card className="h-full flex flex-col">
@@ -210,10 +217,13 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
                             <CardDescription>Додаткові фото (макс. 3 шт).</CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-4">
+                            {state?.errors?.mediaUrls && (
+                                <p className="text-red-500 text-sm">{state.errors.mediaUrls[0]}</p>
+                            )}
                             {mediaUrls.length > 0 && (
                                 <div className="grid grid-cols-2 gap-3">
                                     {mediaUrls.map((url, idx) => (
-                                        <div key={idx} className="relative group rounded-md overflow-hidden aspect-video border-2 border-border/50 hover:border-border transition-all">
+                                        <div key={url} className="relative group rounded-md overflow-hidden aspect-video border-2 border-border/50 hover:border-border transition-all">
                                             <Image src={url} alt={`Media ${idx}`} fill className="object-cover" unoptimized />
                                             <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2">
                                                 <Button
@@ -232,7 +242,7 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
                             )}
                             {mediaUrls.length < 3 && (
                                 <UploadDropzone
-                                    endpoint="galleryImages"
+                                    endpoint="teamMemberImage"
                                     onClientUploadComplete={(res) => {
                                         if (res) {
                                             const newUrls = res.map(file => file.ufsUrl || file.url);
@@ -245,7 +255,7 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
                                     }}
                                     content={{
                                         label: "Перетягніть фотографії сюди",
-                                        allowedContent: "Зображення до 8MB",
+                                        allowedContent: "Зображення до 4MB",
                                         button: (state: { isUploading: boolean; ready: boolean; files: unknown[] }) => {
                                             if (state.isUploading) return "Завантаження...";
                                             if (state.files && state.files.length > 0) return `Завантажити (${state.files.length})`;
@@ -317,8 +327,10 @@ export function EditCoachForm({ coach }: { coach: CoachWithRelations }) {
                                 value={birthDate}
                                 onChange={(e) => setBirthDate(e.target.value)}
                                 disabled={isPending}
-                                max={new Date().toISOString().split("T")[0]}
                             />
+                            {state?.errors?.birthDate && (
+                                <p className="text-red-500 text-xs">{state.errors.birthDate[0]}</p>
+                            )}
                         </div>
                     </CardContent>
                 </Card>
