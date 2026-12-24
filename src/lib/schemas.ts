@@ -651,11 +651,40 @@ export const seasonSchema = z
   });
 
 export const tournamentSchema = z.object({
-  name_uk: z.string().min(2, "Назва українською обов'язкова"),
-  name_en: z.string().min(2, "Назва англійською обов'язкова"),
-  sofascoreId: z.coerce.number().nullable().optional(),
+  name_uk: z
+    .string()
+    .trim()
+    .min(2, "Назва українською обов'язкова")
+    .max(150, "Назва українською занадто довга (макс. 150 символів)"),
+  name_en: z
+    .string()
+    .trim()
+    .min(2, "Назва англійською обов'язкова")
+    .max(150, "Назва англійською занадто довга (макс. 150 символів)"),
+  sofascoreId: zOptionalSofascoreId(
+    "SofaScore ID має бути цілим числом",
+    "SofaScore ID має бути в межах від 1 до 2 147 483 647",
+  ),
   hasStandings: z.boolean().default(false),
   teamContext: z.nativeEnum(TeamContext).default(TeamContext.MAIN_TEAM),
+});
+
+export const toggleTournamentStandingsSchema = z.object({
+  id: entityIdSchema,
+  hasStandings: z.boolean(),
+});
+
+export const upsertTournamentSeasonSchema = z.object({
+  tournamentId: entityIdSchema,
+  seasonId: entityIdSchema,
+  sofascoreSeasonId: z
+    .number({ invalid_type_error: "SofaScore Season ID має бути числом" })
+    .int("SofaScore Season ID має бути цілим числом")
+    .min(1, "SofaScore Season ID має бути в межах від 1 до 2 147 483 647")
+    .max(
+      POSTGRES_INT4_MAX,
+      "SofaScore Season ID має бути в межах від 1 до 2 147 483 647",
+    ),
 });
 
 export const dictionarySchema = z.object({

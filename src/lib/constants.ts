@@ -334,3 +334,5 @@ export const BOOTSTRAP_ADMIN_WINDOW_MS = 60 * 1000;
 export const ROSTER_SYNC_ADMIN_LIMIT = 3;
 export const ROSTER_SYNC_ADMIN_WINDOW_MS = 60 * 1000;
 export const VALID_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export const NO_STORE_HEADERS = { "Cache-Control": "no-store" };

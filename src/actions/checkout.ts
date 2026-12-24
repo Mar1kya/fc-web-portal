@@ -73,15 +73,40 @@ export async function getCheckoutInitialData() {
   }
 }
 
+function isTransactionConflictError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return error.code === "P2034";
+  }
+  if (error instanceof Error) {
+    if (
+      error.name === "DriverAdapterError" &&
+      error.message.includes("TransactionWriteConflict")
+    ) {
+      return true;
+    }
+    const cause = "cause" in error ? error.cause : undefined;
+    if (typeof cause === "object" && cause !== null) {
+      if ("originalCode" in cause && cause.originalCode === "40001") {
+        return true;
+      }
+      if ("kind" in cause && cause.kind === "TransactionWriteConflict") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function revalidateCheckoutPaths() {
   updateTag(SHOP_ANALYTICS_CACHE_TAG);
   LOCALES.forEach((loc) => {
     revalidatePath(`/${loc}/admin`);
     revalidatePath(`/${loc}/admin/shop/orders`);
-    revalidatePath(`/${loc}/shop`);
+    revalidatePath(`/${loc}/shop`, "layout");
     revalidatePath(`/${loc}/profile/history`);
   });
 }
+
 export type CheckoutState = {
   errors?: {
     firstName?: string[];
@@ -205,45 +230,56 @@ export async function processCheckout(
         const resolvedLines: ResolvedLine[] = [];
         let totalPrice = new Prisma.Decimal(0);
 
+        const requestedByVariant = new Map<string, number>();
         for (const item of validCartItems) {
-          const variant = await tx.productVariant.findUnique({
-            where: { id: item.variantId },
-            select: {
-              id: true,
-              productId: true,
-              size: true,
-              stock: true,
-              product: {
-                select: {
-                  deletedAt: true,
-                  isArchived: true,
-                  isOnSale: true,
-                  salePrice: true,
-                  price: true,
-                  translations: {
-                    select: { language: true, name: true },
-                  },
+          requestedByVariant.set(
+            item.variantId,
+            (requestedByVariant.get(item.variantId) ?? 0) + item.quantity,
+          );
+        }
+
+        const uniqueVariantIds = [...requestedByVariant.keys()];
+        const variants = await tx.productVariant.findMany({
+          where: { id: { in: uniqueVariantIds } },
+          select: {
+            id: true,
+            productId: true,
+            size: true,
+            stock: true,
+            product: {
+              select: {
+                deletedAt: true,
+                isArchived: true,
+                isOnSale: true,
+                salePrice: true,
+                price: true,
+                translations: {
+                  select: { language: true, name: true },
                 },
               },
             },
-          });
+          },
+        });
+        const variantMap = new Map(variants.map((v) => [v.id, v]));
 
+        for (const [variantId, totalRequested] of requestedByVariant) {
+          const variant = variantMap.get(variantId);
+          if (!variant) {
+            throw new Error(`VariantNotFound:${variantId}`);
+          }
+          if (variant.product.deletedAt || variant.product.isArchived) {
+            throw new Error(`ProductUnavailable:${variant.productId}`);
+          }
+          if (variant.stock < totalRequested) {
+            throw new Error(`OutOfStock:${variant.id}:${variant.stock}`);
+          }
+        }
+
+        for (const item of validCartItems) {
+          const variant = variantMap.get(item.variantId);
           if (!variant || variant.productId !== item.productId) {
             throw new Error(`VariantNotFound:${item.variantId}`);
           }
-
-          if (variant.product.deletedAt || variant.product.isArchived) {
-            throw new Error(`ProductUnavailable:${item.productId}`);
-          }
-
-          if (variant.stock < item.quantity) {
-            throw new Error(`OutOfStock:${item.variantId}:${variant.stock}`);
-          }
-
-          await tx.productVariant.update({
-            where: { id: variant.id },
-            data: { stock: { decrement: item.quantity } },
-          });
 
           const effectivePrice =
             variant.product.isOnSale && variant.product.salePrice != null
@@ -264,6 +300,13 @@ export async function processCheckout(
               language: t.language,
               name: t.name,
             })),
+          });
+        }
+
+        for (const [variantId, totalRequested] of requestedByVariant) {
+          await tx.productVariant.update({
+            where: { id: variantId },
+            data: { stock: { decrement: totalRequested } },
           });
         }
 
@@ -443,6 +486,10 @@ export async function processCheckout(
 
     if (isRedirectError) {
       throw error;
+    }
+
+    if (isTransactionConflictError(error)) {
+      return { message: tErrors("stockConflict") };
     }
 
     if (error instanceof Error && error.message.startsWith("OutOfStock")) {
