@@ -13,7 +13,7 @@ import {
 } from "@/lib/schemas";
 
 export type StandingsSyncResult =
-  | { success: true; updated: number; message: string }
+  | { success: true; updated: number; skipped: string[]; message: string }
   | { success: false; message: string };
 
 export type TournamentBootstrapItem = {
@@ -50,9 +50,12 @@ export async function executeStandingsSync(
     const activeSeason = validSeasonId
       ? await prisma.season.findFirst({
           where: { id: validSeasonId, deletedAt: null },
+          select: { id: true, name: true, startDate: true, endDate: true },
         })
       : await prisma.season.findFirst({
           where: { isActive: true, deletedAt: null },
+          orderBy: { startDate: "desc" },
+          select: { id: true, name: true, startDate: true, endDate: true },
         });
 
     if (!activeSeason) {
@@ -61,6 +64,7 @@ export async function executeStandingsSync(
         message: "Не знайдено сезону для синхронізації.",
       };
     }
+
     const tournaments = await prisma.tournament.findMany({
       where: {
         hasStandings: true,
@@ -69,9 +73,14 @@ export async function executeStandingsSync(
         ...(validTournamentId ? { id: validTournamentId } : {}),
         ...(validTeamContext ? { teamContext: validTeamContext } : {}),
       },
-      include: {
+      select: {
+        id: true,
+        slug: true,
+        sofascoreId: true,
+        teamContext: true,
         tournamentSeasons: {
           where: { seasonId: activeSeason.id },
+          select: { id: true, sofascoreSeasonId: true },
         },
       },
     });
@@ -80,16 +89,24 @@ export async function executeStandingsSync(
       return {
         success: true,
         updated: 0,
+        skipped: [],
         message: "Немає турнірів для оновлення таблиць.",
       };
     }
 
     const apiKey = getRapidApiKey();
     let totalUpdated = 0;
+    let resolvedSeasonsCount = 0;
+    let processedTournaments = 0;
     const skippedTournaments: string[] = [];
 
     for (const tournament of tournaments) {
       if (!tournament.sofascoreId) continue;
+
+      if (processedTournaments > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      processedTournaments++;
 
       let tournamentSeason = tournament.tournamentSeasons[0];
 
@@ -107,6 +124,7 @@ export async function executeStandingsSync(
           continue;
         }
         tournamentSeason = saved;
+        resolvedSeasonsCount++;
       }
 
       let rawData: unknown;
@@ -248,6 +266,10 @@ export async function executeStandingsSync(
         revalidatePath(`/${locale}/news`, "layout");
         revalidatePath(`/${locale}`);
       });
+    } else if (resolvedSeasonsCount > 0) {
+      LOCALES.forEach((locale) => {
+        revalidatePath(`/${locale}/admin/tournaments/standings`);
+      });
     }
 
     if (totalUpdated === 0 && skippedTournaments.length > 0) {
@@ -260,6 +282,7 @@ export async function executeStandingsSync(
     return {
       success: true,
       updated: totalUpdated,
+      skipped: skippedTournaments,
       message:
         skippedTournaments.length > 0
           ? `Оновлено ${totalUpdated} команд. Пропущено: ${skippedTournaments.join(", ")} (див. логи сервера).`
@@ -288,9 +311,12 @@ export async function executeTournamentSeasonsBootstrap(
     const season = validSeasonId
       ? await prisma.season.findFirst({
           where: { id: validSeasonId, deletedAt: null },
+          select: { id: true, name: true, startDate: true, endDate: true },
         })
       : await prisma.season.findFirst({
           where: { isActive: true, deletedAt: null },
+          orderBy: { startDate: "desc" },
+          select: { id: true, name: true, startDate: true, endDate: true },
         });
 
     if (!season) {
@@ -303,6 +329,7 @@ export async function executeTournamentSeasonsBootstrap(
         sofascoreId: { not: null },
         deletedAt: null,
       },
+      select: { id: true, slug: true, sofascoreId: true },
     });
 
     if (tournaments.length === 0) {
@@ -318,6 +345,9 @@ export async function executeTournamentSeasonsBootstrap(
     const results: TournamentBootstrapItem[] = [];
 
     for (const tournament of tournaments) {
+      if (results.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
       const saved = await resolveAndSaveTournamentSeason(tournament, season);
 
       results.push(

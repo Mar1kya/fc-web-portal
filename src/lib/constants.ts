@@ -338,3 +338,9 @@ export const VALID_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 
 export const WEBHOOK_TX_MAX_RETRIES = 3;
+
+export const SECURITY_HEADERS = {
+  ...NO_STORE_HEADERS,
+  "Referrer-Policy": "no-referrer",
+  "X-Robots-Tag": "noindex, nofollow",
+};
