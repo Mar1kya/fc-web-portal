@@ -4,11 +4,20 @@ import { prisma } from "@/lib/prisma";
 import { MatchStatus } from "../../../../../generated/prisma";
 import { processMatchSync } from "@/lib/services/match-details.service";
 import { isAuthorizedCronRequest } from "@/lib/cron-auth";
-import { LOCALES, MAX_CANDIDATES_PER_RUN, TARGET_SYNC_COUNT } from "@/lib/constants";
+import {
+  LOCALES,
+  MAX_CANDIDATES_PER_RUN,
+  NO_STORE_HEADERS,
+  TARGET_SYNC_COUNT,
+} from "@/lib/constants";
+import { getRapidApiKey } from "@/lib/sofascore-config";
 
 export async function GET(request: Request) {
   if (!isAuthorizedCronRequest(request)) {
-    return new NextResponse("Unauthorized", { status: 401 });
+    return new NextResponse("Unauthorized", {
+      status: 401,
+      headers: NO_STORE_HEADERS,
+    });
   }
 
   try {
@@ -25,13 +34,18 @@ export async function GET(request: Request) {
     });
 
     if (unsyncedMatches.length === 0) {
-      return NextResponse.json({
-        success: true,
-        message:
-          "No unsynced finished matches found. Everything is up to date.",
-        processedCount: 0,
-      });
+      return NextResponse.json(
+        {
+          success: true,
+          message:
+            "No unsynced finished matches found. Everything is up to date.",
+          processedCount: 0,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
     }
+
+    getRapidApiKey();
 
     let successCount = 0;
     let failedCount = 0;
@@ -60,8 +74,11 @@ export async function GET(request: Request) {
 
     if (successCount > 0) {
       LOCALES.forEach((locale) => {
+        revalidatePath(`/${locale}`);
         revalidatePath(`/${locale}/admin`);
         revalidatePath(`/${locale}/admin/tournaments/matches`);
+        revalidatePath(`/${locale}/admin/team`);
+        revalidatePath(`/${locale}/admin/team/players`);
         revalidatePath(`/${locale}/matches`, "layout");
         revalidatePath(`/${locale}/team`, "layout");
       });
@@ -79,13 +96,13 @@ export async function GET(request: Request) {
         successCount,
         failedCount,
       },
-      { status },
+      { status, headers: NO_STORE_HEADERS },
     );
   } catch (error: unknown) {
     console.error("[cron/sync-match-details] Unhandled error:", error);
     return NextResponse.json(
       { success: false, error: "Internal server error" },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

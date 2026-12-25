@@ -10,6 +10,8 @@ import {
   SofaRawPlayer,
 } from "@/lib/utils/sofascore";
 import { getRapidApiKey, SOFA_FETCH_TIMEOUT_MS } from "../sofascore-config";
+import { POSTGRES_INT4_MAX, VALID_SLUG_RE } from "../constants";
+import { entityIdSchema } from "../schemas";
 
 type SofaPlayerItem = {
   substitute: boolean;
@@ -34,6 +36,39 @@ type SofaIncidentItem = {
 
 type PlayerIdMap = Map<number, string>;
 
+function isValidSofaId(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    value <= POSTGRES_INT4_MAX
+  );
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return error.code === "P2002";
+  }
+  if (error instanceof Error) {
+    if (
+      error.name === "DriverAdapterError" &&
+      error.message.includes("UniqueConstraintViolation")
+    ) {
+      return true;
+    }
+    const cause = "cause" in error ? error.cause : undefined;
+    if (typeof cause === "object" && cause !== null) {
+      if ("originalCode" in cause && cause.originalCode === "23505") {
+        return true;
+      }
+      if ("kind" in cause && cause.kind === "UniqueConstraintViolation") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isValidSofaPlayerItem(value: unknown): value is SofaPlayerItem {
   if (typeof value !== "object" || value === null || !("player" in value)) {
     return false;
@@ -43,9 +78,10 @@ function isValidSofaPlayerItem(value: unknown): value is SofaPlayerItem {
     typeof player === "object" &&
     player !== null &&
     "id" in player &&
-    typeof player.id === "number" &&
+    isValidSofaId(player.id) &&
     "name" in player &&
-    typeof player.name === "string"
+    typeof player.name === "string" &&
+    player.name.trim().length > 0
   );
 }
 
@@ -101,15 +137,34 @@ async function fetchSofaPlayerProfile(
     if (!response.ok) return null;
     const data = await response.json();
     const p = data?.player;
-    if (!p || typeof p.id !== "number") return null;
+    if (
+      !p ||
+      !isValidSofaId(p.id) ||
+      typeof p.name !== "string" ||
+      !p.name.trim()
+    ) {
+      return null;
+    }
+
+    const rawHeight =
+      typeof p.height === "number" &&
+      Number.isInteger(p.height) &&
+      p.height >= 100 &&
+      p.height <= 250
+        ? p.height
+        : null;
 
     return {
       id: p.id,
-      name: p.name,
-      position: p.position ?? null,
+      name: p.name.trim(),
+      position: typeof p.position === "string" ? p.position : null,
       jerseyNumber: p.jerseyNumber ?? null,
-      height: p.height ?? null,
-      dateOfBirthTimestamp: p.dateOfBirthTimestamp ?? null,
+      height: rawHeight,
+      dateOfBirthTimestamp:
+        typeof p.dateOfBirthTimestamp === "number" &&
+        Number.isFinite(p.dateOfBirthTimestamp)
+          ? p.dateOfBirthTimestamp
+          : null,
       country: p.country ?? null,
     };
   } catch (err) {
@@ -127,7 +182,11 @@ async function generateUniquePlayerSlug(
   number: number,
   sofascoreId: number,
 ): Promise<string> {
-  const base = slugifyPlayerName(name, number);
+  const generated = slugifyPlayerName(name, number).trim();
+  const base =
+    generated && VALID_SLUG_RE.test(generated)
+      ? generated
+      : `player-${sofascoreId}`;
 
   for (let attempt = 1; attempt <= 20; attempt++) {
     const candidate = attempt === 1 ? base : `${base}-${attempt}`;
@@ -138,7 +197,7 @@ async function generateUniquePlayerSlug(
     if (!existing) return candidate;
   }
 
-  return `${base}-${sofascoreId}`;
+  return `player-${sofascoreId}`;
 }
 
 async function ensurePlayersExist(
@@ -179,7 +238,11 @@ async function ensurePlayersExist(
       if (existing.deletedAt) continue;
 
       const patch: Prisma.PlayerUpdateInput = {};
-      if (jerseyNumber !== null && jerseyNumber !== existing.number) {
+      if (
+        jerseyNumber !== null &&
+        jerseyNumber > 0 &&
+        jerseyNumber !== existing.number
+      ) {
         patch.number = jerseyNumber;
       }
       if (position !== null && position !== existing.position) {
@@ -187,7 +250,11 @@ async function ensurePlayersExist(
       }
 
       if (Object.keys(patch).length > 0) {
-        await prisma.player.update({ where: { id: existing.id }, data: patch });
+        await prisma.player.update({
+          where: { id: existing.id },
+          data: patch,
+          select: { id: true },
+        });
       }
 
       playerMap.set(sofaPlayer.id, existing.id);
@@ -202,7 +269,7 @@ async function ensurePlayersExist(
       }
     }
 
-    const finalName = enriched.name || sofaPlayer.name;
+    const finalName = (enriched.name || sofaPlayer.name).trim();
     const finalNumber = sofaJerseyNumberToInt(enriched.jerseyNumber) ?? 0;
     const finalPosition = mapSofaPosition(enriched.position);
     const slug = await generateUniquePlayerSlug(
@@ -211,40 +278,58 @@ async function ensurePlayersExist(
       sofaPlayer.id,
     );
 
+    const playerCreateData = {
+      sofascoreId: sofaPlayer.id,
+      number: finalNumber,
+      position: finalPosition,
+      teamContext: matchTeamContext,
+      height: enriched.height ?? null,
+      birthDate: sofaBirthDate(enriched.dateOfBirthTimestamp),
+      nationality: enriched.country?.alpha3?.trim().slice(0, 10) ?? null,
+      avatar: sofaAvatarUrl(sofaPlayer.id),
+      translations: {
+        create: [
+          { language: "uk", name: finalName },
+          { language: "en", name: finalName },
+        ],
+      },
+    };
+
     try {
       const created = await prisma.player.create({
-        data: {
-          slug,
-          sofascoreId: sofaPlayer.id,
-          number: finalNumber,
-          position: finalPosition,
-          teamContext: matchTeamContext,
-          height: enriched.height ?? null,
-          birthDate: sofaBirthDate(enriched.dateOfBirthTimestamp),
-          nationality: enriched.country?.alpha3 ?? null,
-          avatar: sofaAvatarUrl(sofaPlayer.id),
-          translations: {
-            create: [
-              { language: "uk", name: finalName },
-              { language: "en", name: finalName },
-            ],
-          },
-        },
+        data: { slug, ...playerCreateData },
         select: { id: true },
       });
       playerMap.set(sofaPlayer.id, created.id);
     } catch (err) {
-      if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === "P2002"
-      ) {
+      if (isUniqueConstraintError(err)) {
         const raced = await prisma.player.findUnique({
           where: { sofascoreId: sofaPlayer.id },
           select: { id: true, deletedAt: true },
         });
-        if (raced && !raced.deletedAt) {
-          playerMap.set(sofaPlayer.id, raced.id);
+        if (raced) {
+          if (!raced.deletedAt) {
+            playerMap.set(sofaPlayer.id, raced.id);
+          }
           continue;
+        }
+
+        const fallbackSlug = `player-${sofaPlayer.id}`;
+        if (slug !== fallbackSlug) {
+          try {
+            const retried = await prisma.player.create({
+              data: { slug: fallbackSlug, ...playerCreateData },
+              select: { id: true },
+            });
+            playerMap.set(sofaPlayer.id, retried.id);
+            continue;
+          } catch (retryErr) {
+            console.error(
+              `[match-details] Повторне створення гравця ${finalName} (${sofaPlayer.id}) не вдалося:`,
+              retryErr,
+            );
+            continue;
+          }
         }
       }
       console.error(
@@ -258,9 +343,25 @@ async function ensurePlayersExist(
 }
 
 export async function processMatchSync(matchDbId: string) {
+  const parsedMatchId = entityIdSchema.safeParse(matchDbId);
+  if (!parsedMatchId.success) {
+    return {
+      success: false,
+      error: "Некоректний ідентифікатор матчу.",
+    };
+  }
+  const validMatchId = parsedMatchId.data;
+
   try {
     const match = await prisma.match.findUnique({
-      where: { id: matchDbId },
+      where: { id: validMatchId },
+      select: {
+        id: true,
+        deletedAt: true,
+        sofascoreId: true,
+        isHomeGame: true,
+        teamContext: true,
+      },
     });
 
     if (!match || match.deletedAt || !match.sofascoreId) {
@@ -276,7 +377,7 @@ export async function processMatchSync(matchDbId: string) {
       fetchSofaMatchDetails(match.sofascoreId, "detail"),
     ]);
 
-    if (!lineupsData || !incidentsData || !defaultData) {
+    if (!lineupsData || !incidentsData || !defaultData || !defaultData.event) {
       return {
         success: false,
         error: "Не вдалося отримати дані матчу із зовнішнього API.",
@@ -296,7 +397,13 @@ export async function processMatchSync(matchDbId: string) {
       parseSafeScore(eventDetails?.awayScore?.display);
 
     const incidents: SofaIncidentItem[] = Array.isArray(incidentsData.incidents)
-      ? incidentsData.incidents
+      ? incidentsData.incidents.filter(
+          (item: unknown): item is SofaIncidentItem =>
+            typeof item === "object" &&
+            item !== null &&
+            "incidentType" in item &&
+            typeof item.incidentType === "string",
+        )
       : [];
     const isOurHomeGame = match.isHomeGame;
 
@@ -324,6 +431,17 @@ export async function processMatchSync(matchDbId: string) {
       ? opponentLineupRaw.players.filter(isValidSofaPlayerItem)
       : [];
 
+    if (
+      ourLineupPlayers.length === 0 &&
+      opponentLineupPlayers.length === 0 &&
+      incidents.length === 0
+    ) {
+      return {
+        success: false,
+        error: "Зовнішній API повернув порожні склади та події матчу.",
+      };
+    }
+
     const ourSofaPlayersById = new Map<number, SofaRawPlayer>();
 
     ourLineupPlayers.forEach((p) => {
@@ -342,11 +460,18 @@ export async function processMatchSync(matchDbId: string) {
       const addIfMissing = (
         player: { id: number; name: string } | undefined,
       ) => {
-        if (!player || typeof player.id !== "number") return;
+        if (
+          !player ||
+          !isValidSofaId(player.id) ||
+          typeof player.name !== "string" ||
+          !player.name.trim()
+        ) {
+          return;
+        }
         if (ourSofaPlayersById.has(player.id)) return;
         ourSofaPlayersById.set(player.id, {
           id: player.id,
-          name: player.name,
+          name: player.name.trim(),
           position: null,
           jerseyNumber: null,
         });
@@ -368,15 +493,15 @@ export async function processMatchSync(matchDbId: string) {
     const syncStatus = await prisma.$transaction(
       async (tx) => {
         const stillActive = await tx.match.findFirst({
-          where: { id: matchDbId, deletedAt: null },
+          where: { id: validMatchId, deletedAt: null },
           select: { id: true },
         });
         if (!stillActive) {
           return "deleted" as const;
         }
 
-        await tx.matchEvent.deleteMany({ where: { matchId: matchDbId } });
-        await tx.matchLineup.deleteMany({ where: { matchId: matchDbId } });
+        await tx.matchEvent.deleteMany({ where: { matchId: validMatchId } });
+        await tx.matchLineup.deleteMany({ where: { matchId: validMatchId } });
 
         const opponentPlayersJSON = opponentLineupPlayers.map((p) => ({
           name: p.player.name,
@@ -400,7 +525,7 @@ export async function processMatchSync(matchDbId: string) {
           if (!playerDbId) continue;
 
           lineupByPlayerId.set(playerDbId, {
-            matchId: matchDbId,
+            matchId: validMatchId,
             playerId: playerDbId,
             isStarter: !item.substitute,
             played: !item.substitute,
@@ -417,7 +542,7 @@ export async function processMatchSync(matchDbId: string) {
           isOpponent: boolean,
         ) => {
           eventsToCreate.push({
-            matchId: matchDbId,
+            matchId: validMatchId,
             type,
             minute: normalizeMinute(rawMinute),
             isOpponent,
@@ -553,7 +678,7 @@ export async function processMatchSync(matchDbId: string) {
         }
 
         await tx.match.update({
-          where: { id: matchDbId },
+          where: { id: validMatchId },
           data: {
             isDetailsSynced: true,
             opponentLineup: opponentPlayersJSON,
@@ -569,6 +694,7 @@ export async function processMatchSync(matchDbId: string) {
         return "synced" as const;
       },
       {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
         maxWait: 5000,
         timeout: 20000,
       },
@@ -583,7 +709,7 @@ export async function processMatchSync(matchDbId: string) {
 
     return { success: true };
   } catch (error: unknown) {
-    console.error(`Match sync failed for ${matchDbId}:`, error);
+    console.error(`Match sync failed for ${validMatchId}:`, error);
     return {
       success: false,
       error: "Помилка синхронізації деталей матчу.",

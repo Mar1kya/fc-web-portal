@@ -2,7 +2,6 @@
 
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/auth";
 import { revalidatePath } from "next/cache";
 import { LOCALES, VALID_SLUG_RE } from "@/lib/constants";
 import {

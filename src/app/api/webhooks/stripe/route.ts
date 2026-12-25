@@ -3,221 +3,393 @@ import { NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import Stripe from "stripe";
-import { LOCALES } from "@/lib/constants";
+import {
+  LOCALES,
+  NO_STORE_HEADERS,
+  WEBHOOK_TX_MAX_RETRIES,
+} from "@/lib/constants";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { Prisma } from "../../../../../generated/prisma";
 import { SHOP_ANALYTICS_CACHE_TAG } from "@/lib/analytics/shop-analytics";
+import { orderIdSchema } from "@/lib/schemas";
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransactionConflictError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return error.code === "P2034";
+  }
+  if (error instanceof Error) {
+    if (
+      error.name === "DriverAdapterError" &&
+      error.message.includes("TransactionWriteConflict")
+    ) {
+      return true;
+    }
+    const cause = "cause" in error ? error.cause : undefined;
+    if (typeof cause === "object" && cause !== null) {
+      if ("originalCode" in cause && cause.originalCode === "40001") {
+        return true;
+      }
+      if ("kind" in cause && cause.kind === "TransactionWriteConflict") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function runSerializableWithRetry<T>(
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  for (let attempt = 0; attempt < WEBHOOK_TX_MAX_RETRIES; attempt++) {
+    try {
+      return await prisma.$transaction(fn, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        maxWait: 5000,
+        timeout: 15000,
+      });
+    } catch (error) {
+      if (
+        isTransactionConflictError(error) &&
+        attempt < WEBHOOK_TX_MAX_RETRIES - 1
+      ) {
+        await delay(50 * (attempt + 1) + Math.floor(Math.random() * 50));
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  throw new Error("Transaction retry attempts exhausted");
+}
 
 function revalidateOrderPaths(orderId: string) {
-  revalidatePath("/admin");
-  revalidatePath("/admin/shop/orders");
-  revalidatePath(`/admin/shop/orders/${orderId}`);
-  revalidateTag(SHOP_ANALYTICS_CACHE_TAG, "max");
+  revalidateTag(SHOP_ANALYTICS_CACHE_TAG, { expire: 0 });
   LOCALES.forEach((locale) => {
+    revalidatePath(`/${locale}/admin`);
+    revalidatePath(`/${locale}/admin/shop/orders`);
+    revalidatePath(`/${locale}/admin/shop/orders/${orderId}`);
+    revalidatePath(`/${locale}/shop`, "layout");
     revalidatePath(`/${locale}/shop/order/${orderId}`);
     revalidatePath(`/${locale}/profile/history`);
   });
 }
 
 export async function POST(req: Request) {
-  const body = await req.text();
-  const headersList = await headers();
-  const signature = headersList.get("Stripe-Signature") as string;
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  if (!webhookSecret) {
+    console.error("[stripe-webhook] STRIPE_WEBHOOK_SECRET is not configured");
+    return new NextResponse("Webhook misconfigured", {
+      status: 500,
+      headers: NO_STORE_HEADERS,
+    });
+  }
 
+  const headersList = await headers();
+  const signature = headersList.get("stripe-signature");
+  if (!signature) {
+    return new NextResponse("Missing signature", {
+      status: 400,
+      headers: NO_STORE_HEADERS,
+    });
+  }
+
+  const body = await req.text();
   let event: Stripe.Event;
 
   try {
-    event = stripe.webhooks.constructEvent(
-      body,
-      signature,
-      process.env.STRIPE_WEBHOOK_SECRET!,
-    );
+    event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
   } catch (error: unknown) {
-    const errorMessage =
-      error instanceof Error ? error.message : "Unknown error";
-    console.error("Webhook signature verification failed:", errorMessage);
-    return new NextResponse(`Webhook Error: ${errorMessage}`, { status: 400 });
+    console.error("[stripe-webhook] Signature verification failed:", error);
+    return new NextResponse("Invalid webhook signature", {
+      status: 400,
+      headers: NO_STORE_HEADERS,
+    });
   }
 
   if (event.type === "checkout.session.completed") {
     const session = event.data.object as Stripe.Checkout.Session;
-    const orderId = session.metadata?.orderId;
+    const parsedOrderId = orderIdSchema.safeParse(session.metadata?.orderId);
+
+    if (!parsedOrderId.success) {
+      console.warn(
+        `[stripe-webhook] Invalid or missing orderId in completed session ${session.id}`,
+      );
+      return new NextResponse(null, { status: 200, headers: NO_STORE_HEADERS });
+    }
+
+    const orderId = parsedOrderId.data;
     const paymentIntentId =
       typeof session.payment_intent === "string"
         ? session.payment_intent
         : session.payment_intent?.id;
 
-    if (orderId && session.payment_status === "paid") {
+    if (session.payment_status === "paid") {
       try {
-        await prisma.$transaction(
-          async (tx) => {
-            const order = await tx.order.findUnique({
+        const didMutate = await runSerializableWithRetry(async (tx) => {
+          const order = await tx.order.findUnique({
+            where: { id: orderId },
+            select: {
+              id: true,
+              status: true,
+              isPaid: true,
+              refundedAt: true,
+              deletedAt: true,
+              paymentMethod: true,
+              totalPrice: true,
+              stockRestored: true,
+              cancelledBy: true,
+              stripePaymentIntentId: true,
+              orderItems: {
+                select: { variantId: true, quantity: true },
+              },
+            },
+          });
+
+          if (!order || order.isPaid || order.refundedAt) return false;
+
+          const expectedAmount = Math.round(Number(order.totalPrice) * 100);
+          const actualAmount = session.amount_total;
+          const actualCurrency = session.currency?.toLowerCase();
+          const isPaymentMismatch =
+            order.paymentMethod !== "CARD" ||
+            actualAmount == null ||
+            actualAmount !== expectedAmount ||
+            actualCurrency !== "uah";
+
+          if (isPaymentMismatch) {
+            console.error(
+              `[stripe-webhook] CRITICAL payment mismatch for order ${orderId}: session=${session.id}, method=${order.paymentMethod}, expected=${expectedAmount} uah, got=${actualAmount} ${actualCurrency}`,
+            );
+            await tx.order.update({
               where: { id: orderId },
-              include: { orderItems: true },
+              data: {
+                isPaid: true,
+                status: "CANCELLED_REFUND_PENDING",
+                deletedAt: null,
+                stripeSessionId: session.id,
+                stripePaymentIntentId:
+                  paymentIntentId ?? order.stripePaymentIntentId,
+              },
             });
+            return true;
+          }
 
-            if (!order || order.isPaid || order.refundedAt) return;
+          if (order.status === "CANCELLED_REFUND_PENDING") {
+            await tx.order.update({
+              where: { id: orderId },
+              data: {
+                isPaid: true,
+                deletedAt: null,
+                stripeSessionId: session.id,
+                stripePaymentIntentId:
+                  paymentIntentId ?? order.stripePaymentIntentId,
+              },
+            });
+            return true;
+          }
 
-            if (order.status === "CANCELLED_REFUND_PENDING") {
-              await tx.order.update({
-                where: { id: orderId },
-                data: {
-                  isPaid: true,
-                  deletedAt: null,
-                  stripePaymentIntentId:
-                    paymentIntentId ?? order.stripePaymentIntentId,
-                },
-              });
-              return;
+          if (order.status === "CANCELLED" || order.stockRestored) {
+            const canReserve =
+              !order.deletedAt &&
+              order.stockRestored &&
+              order.orderItems.length > 0 &&
+              (order.status !== "CANCELLED" || order.cancelledBy === "SYSTEM");
+
+            const requiredByVariant = new Map<string, number>();
+            let hasMissingVariant = false;
+
+            for (const item of order.orderItems) {
+              if (!item.variantId) {
+                hasMissingVariant = true;
+                break;
+              }
+              requiredByVariant.set(
+                item.variantId,
+                (requiredByVariant.get(item.variantId) ?? 0) + item.quantity,
+              );
             }
 
-            if (order.status === "CANCELLED") {
-              const canReserve =
-                !order.deletedAt &&
-                order.cancelledBy === "SYSTEM" &&
-                order.stockRestored;
+            const variantIds = Array.from(requiredByVariant.keys());
+            const variants =
+              canReserve && !hasMissingVariant && variantIds.length > 0
+                ? await tx.productVariant.findMany({
+                    where: { id: { in: variantIds } },
+                    select: {
+                      id: true,
+                      stock: true,
+                      product: {
+                        select: { deletedAt: true, isArchived: true },
+                      },
+                    },
+                  })
+                : [];
 
-              const requiredByVariant = new Map<string, number>();
-              let hasMissingVariant = false;
+            const variantMap = new Map(variants.map((v) => [v.id, v]));
 
-              for (const item of order.orderItems) {
-                if (!item.variantId) {
-                  hasMissingVariant = true;
-                  break;
-                }
-                requiredByVariant.set(
-                  item.variantId,
-                  (requiredByVariant.get(item.variantId) ?? 0) + item.quantity,
+            const enough =
+              canReserve &&
+              !hasMissingVariant &&
+              variantIds.length > 0 &&
+              variantIds.every((id) => {
+                const variant = variantMap.get(id);
+                return (
+                  variant != null &&
+                  variant.product.deletedAt === null &&
+                  !variant.product.isArchived &&
+                  variant.stock >= requiredByVariant.get(id)!
                 );
-              }
+              });
 
-              const variantIds = Array.from(requiredByVariant.keys());
-              const variants =
-                canReserve && !hasMissingVariant && variantIds.length > 0
-                  ? await tx.productVariant.findMany({
-                      where: { id: { in: variantIds } },
-                      select: { id: true, stock: true },
-                    })
-                  : [];
-
-              const stockByVariant = new Map(
-                variants.map((v) => [v.id, v.stock]),
-              );
-
-              const enough =
-                canReserve &&
-                !hasMissingVariant &&
-                variantIds.every(
-                  (id) =>
-                    (stockByVariant.get(id) ?? -1) >=
-                    requiredByVariant.get(id)!,
-                );
-
-              if (!enough) {
-                await tx.order.update({
-                  where: { id: orderId },
-                  data: {
-                    isPaid: true,
-                    status: "CANCELLED_REFUND_PENDING",
-                    deletedAt: null,
-                    stripePaymentIntentId:
-                      paymentIntentId ?? order.stripePaymentIntentId,
-                  },
-                });
-                return;
-              }
-
-              for (const [variantId, quantity] of requiredByVariant) {
-                await tx.productVariant.update({
-                  where: { id: variantId },
-                  data: { stock: { decrement: quantity } },
-                });
-              }
-
+            if (!enough) {
               await tx.order.update({
                 where: { id: orderId },
                 data: {
                   isPaid: true,
-                  status: "PENDING",
-                  stockRestored: false,
-                  cancelledBy: null,
-                  cancelledAt: null,
+                  status: "CANCELLED_REFUND_PENDING",
+                  deletedAt: null,
+                  stripeSessionId: session.id,
                   stripePaymentIntentId:
                     paymentIntentId ?? order.stripePaymentIntentId,
                 },
               });
-              return;
+              return true;
+            }
+
+            for (const [variantId, quantity] of requiredByVariant) {
+              await tx.productVariant.update({
+                where: { id: variantId },
+                data: { stock: { decrement: quantity } },
+              });
             }
 
             await tx.order.update({
               where: { id: orderId },
               data: {
                 isPaid: true,
-                deletedAt: null,
+                status: "PENDING",
+                stockRestored: false,
+                cancelledBy: null,
+                cancelledAt: null,
+                stripeSessionId: session.id,
                 stripePaymentIntentId:
                   paymentIntentId ?? order.stripePaymentIntentId,
               },
             });
-          },
-          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-        );
-        revalidateOrderPaths(orderId);
+            return true;
+          }
+
+          await tx.order.update({
+            where: { id: orderId },
+            data: {
+              isPaid: true,
+              deletedAt: null,
+              stripeSessionId: session.id,
+              stripePaymentIntentId:
+                paymentIntentId ?? order.stripePaymentIntentId,
+            },
+          });
+          return true;
+        });
+
+        if (didMutate) {
+          revalidateOrderPaths(orderId);
+        }
       } catch (error) {
-        console.error("Stripe webhook DB error (completed):", error);
-        return new NextResponse("Database Error", { status: 500 });
+        console.error("[stripe-webhook] DB error (completed):", error);
+        return new NextResponse("Database Error", {
+          status: 500,
+          headers: NO_STORE_HEADERS,
+        });
       }
     }
   } else if (event.type === "checkout.session.expired") {
     const session = event.data.object as Stripe.Checkout.Session;
-    const orderId = session.metadata?.orderId;
+    const parsedOrderId = orderIdSchema.safeParse(session.metadata?.orderId);
 
-    if (orderId) {
-      try {
-        await prisma.$transaction(
-          async (tx) => {
-            const order = await tx.order.findUnique({
-              where: { id: orderId },
-              include: { orderItems: true },
-            });
+    if (!parsedOrderId.success) {
+      console.warn(
+        `[stripe-webhook] Invalid or missing orderId in expired session ${session.id}`,
+      );
+      return new NextResponse(null, { status: 200, headers: NO_STORE_HEADERS });
+    }
 
-            if (
-              !order ||
-              order.isPaid ||
-              order.stockRestored ||
-              order.status !== "PENDING" ||
-              (order.stripeSessionId && order.stripeSessionId !== session.id)
-            ) {
-              return;
-            }
+    const orderId = parsedOrderId.data;
 
-            await tx.order.update({
-              where: { id: orderId },
-              data: {
-                status: "CANCELLED",
-                stockRestored: true,
-                cancelledBy: "SYSTEM",
-                cancelledAt: new Date(),
-              },
-            });
-
-            for (const item of order.orderItems) {
-              if (item.variantId) {
-                await tx.productVariant.update({
-                  where: { id: item.variantId },
-                  data: { stock: { increment: item.quantity } },
-                });
-              }
-            }
+    try {
+      const didMutate = await runSerializableWithRetry(async (tx) => {
+        const order = await tx.order.findUnique({
+          where: { id: orderId },
+          select: {
+            id: true,
+            status: true,
+            isPaid: true,
+            stockRestored: true,
+            deletedAt: true,
+            paymentMethod: true,
+            stripeSessionId: true,
+            orderItems: {
+              select: { variantId: true, quantity: true },
+            },
           },
-          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-        );
-      } catch (error) {
-        console.error("Stripe webhook DB error (expired):", error);
-        return new NextResponse("Database Error", { status: 500 });
+        });
+
+        if (
+          !order ||
+          order.deletedAt !== null ||
+          order.paymentMethod !== "CARD" ||
+          order.isPaid ||
+          order.stockRestored ||
+          order.status !== "PENDING" ||
+          (order.stripeSessionId && order.stripeSessionId !== session.id)
+        ) {
+          return false;
+        }
+
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            status: "CANCELLED",
+            stockRestored: true,
+            cancelledBy: "SYSTEM",
+            cancelledAt: new Date(),
+          },
+        });
+
+        const stockByVariant = new Map<string, number>();
+        for (const item of order.orderItems) {
+          if (item.variantId) {
+            stockByVariant.set(
+              item.variantId,
+              (stockByVariant.get(item.variantId) ?? 0) + item.quantity,
+            );
+          }
+        }
+
+        for (const [variantId, quantity] of stockByVariant) {
+          await tx.productVariant.updateMany({
+            where: { id: variantId },
+            data: { stock: { increment: quantity } },
+          });
+        }
+
+        return true;
+      });
+
+      if (didMutate) {
+        revalidateOrderPaths(orderId);
       }
-      revalidateOrderPaths(orderId);
+    } catch (error) {
+      console.error("[stripe-webhook] DB error (expired):", error);
+      return new NextResponse("Database Error", {
+        status: 500,
+        headers: NO_STORE_HEADERS,
+      });
     }
   }
 
-  return new NextResponse(null, { status: 200 });
+  return new NextResponse(null, { status: 200, headers: NO_STORE_HEADERS });
 }
