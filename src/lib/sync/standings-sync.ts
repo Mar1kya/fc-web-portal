@@ -3,7 +3,7 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { LOCALES } from "@/lib/constants";
-import { TeamContext } from "../../../generated/prisma";
+import { Prisma, TeamContext } from "../../../generated/prisma";
 import { resolveAndSaveTournamentSeason } from "@/lib/services/sofascore-standings.service";
 import { getRapidApiKey, SOFA_FETCH_TIMEOUT_MS } from "@/lib/sofascore-config";
 import {
@@ -13,7 +13,7 @@ import {
 } from "@/lib/schemas";
 
 export type StandingsSyncResult =
-  | { success: true; updated: number; message: string }
+  | { success: true; updated: number; skipped: string[]; message: string }
   | { success: false; message: string };
 
 export type TournamentBootstrapItem = {
@@ -24,7 +24,7 @@ export type TournamentBootstrapItem = {
 
 export type TournamentSeasonsBootstrapResult =
   | { success: true; message: string; results: TournamentBootstrapItem[] }
-  | { success: false; message: string };
+  | { success: false; message: string; results?: TournamentBootstrapItem[] };
 
 export async function executeStandingsSync(
   teamContext?: TeamContext,
@@ -50,9 +50,12 @@ export async function executeStandingsSync(
     const activeSeason = validSeasonId
       ? await prisma.season.findFirst({
           where: { id: validSeasonId, deletedAt: null },
+          select: { id: true, name: true, startDate: true, endDate: true },
         })
       : await prisma.season.findFirst({
           where: { isActive: true, deletedAt: null },
+          orderBy: { startDate: "desc" },
+          select: { id: true, name: true, startDate: true, endDate: true },
         });
 
     if (!activeSeason) {
@@ -65,13 +68,19 @@ export async function executeStandingsSync(
     const tournaments = await prisma.tournament.findMany({
       where: {
         hasStandings: true,
+        sofascoreId: { not: null },
         deletedAt: null,
         ...(validTournamentId ? { id: validTournamentId } : {}),
         ...(validTeamContext ? { teamContext: validTeamContext } : {}),
       },
-      include: {
+      select: {
+        id: true,
+        slug: true,
+        sofascoreId: true,
+        teamContext: true,
         tournamentSeasons: {
           where: { seasonId: activeSeason.id },
+          select: { id: true, sofascoreSeasonId: true },
         },
       },
     });
@@ -80,16 +89,24 @@ export async function executeStandingsSync(
       return {
         success: true,
         updated: 0,
+        skipped: [],
         message: "Немає турнірів для оновлення таблиць.",
       };
     }
 
     const apiKey = getRapidApiKey();
     let totalUpdated = 0;
+    let resolvedSeasonsCount = 0;
+    let processedTournaments = 0;
     const skippedTournaments: string[] = [];
 
     for (const tournament of tournaments) {
       if (!tournament.sofascoreId) continue;
+
+      if (processedTournaments > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      processedTournaments++;
 
       let tournamentSeason = tournament.tournamentSeasons[0];
 
@@ -107,9 +124,10 @@ export async function executeStandingsSync(
           continue;
         }
         tournamentSeason = saved;
+        resolvedSeasonsCount++;
       }
 
-     let rawData: unknown;
+      let rawData: unknown;
       try {
         const response = await fetch(
           `https://sofascore.p.rapidapi.com/tournaments/get-standings?tournamentId=${tournament.sofascoreId}&seasonId=${tournamentSeason.sofascoreSeasonId}&type=total`,
@@ -158,75 +176,87 @@ export async function executeStandingsSync(
       const rows = firstStanding.rows;
       const tournamentSeasonId = tournamentSeason.id;
 
-      await prisma.$transaction(
-        async (tx) => {
-          const teamIds = rows.map((r) => r.team.id);
+      try {
+        await prisma.$transaction(
+          async (tx) => {
+            const teamIds = rows.map((r) => r.team.id);
 
-          const existingDictionary = await tx.teamDictionary.findMany({
-            where: { sofascoreId: { in: teamIds } },
-            select: { sofascoreId: true, originalName: true },
-          });
-          const dictionaryMap = new Map<number, string>(
-            existingDictionary.map((item) => [
-              item.sofascoreId,
-              item.originalName,
-            ]),
-          );
+            const existingDictionary = await tx.teamDictionary.findMany({
+              where: { sofascoreId: { in: teamIds } },
+              select: { sofascoreId: true, originalName: true },
+            });
+            const dictionaryMap = new Map<number, string>(
+              existingDictionary.map((item) => [
+                item.sofascoreId,
+                item.originalName,
+              ]),
+            );
 
-          await tx.standing.deleteMany({
-            where: { tournamentSeasonId },
-          });
+            await tx.standing.deleteMany({
+              where: { tournamentSeasonId },
+            });
 
-          const insertData = [];
+            const insertData = [];
 
-          for (const row of rows) {
-            const teamId = row.team.id;
-            const trimmedOriginalName = row.team.name.trim();
-            let canonicalName = dictionaryMap.get(teamId);
+            for (const row of rows) {
+              const teamId = row.team.id;
+              const trimmedOriginalName = row.team.name.trim();
+              let canonicalName = dictionaryMap.get(teamId);
 
-            if (canonicalName === undefined) {
-              const newDictEntry = await tx.teamDictionary.upsert({
-                where: { sofascoreId: teamId },
-                create: {
-                  sofascoreId: teamId,
-                  originalName: trimmedOriginalName,
-                  teamContext: tournament.teamContext,
-                  translations: {
-                    create: [
-                      { language: "uk", name: trimmedOriginalName },
-                      { language: "en", name: trimmedOriginalName },
-                    ],
+              if (canonicalName === undefined) {
+                const newDictEntry = await tx.teamDictionary.upsert({
+                  where: { sofascoreId: teamId },
+                  create: {
+                    sofascoreId: teamId,
+                    originalName: trimmedOriginalName,
+                    teamContext: tournament.teamContext,
+                    translations: {
+                      create: [
+                        { language: "uk", name: trimmedOriginalName },
+                        { language: "en", name: trimmedOriginalName },
+                      ],
+                    },
                   },
-                },
-                update: {},
-                select: { originalName: true },
+                  update: {},
+                  select: { originalName: true },
+                });
+                canonicalName = newDictEntry.originalName;
+                dictionaryMap.set(teamId, canonicalName);
+              }
+
+              insertData.push({
+                rank: row.position,
+                teamName: canonicalName.trim(),
+                teamLogo: `https://img.sofascore.com/api/v1/team/${row.team.id}/image`,
+                points: row.points,
+                played: row.matches,
+                win: row.wins,
+                draw: row.draws,
+                lose: row.losses,
+                goalsFor: row.scoresFor,
+                goalsAgainst: row.scoresAgainst,
+                goalsDiff: row.scoresFor - row.scoresAgainst,
+                tournamentSeasonId,
               });
-              canonicalName = newDictEntry.originalName;
-              dictionaryMap.set(teamId, canonicalName);
             }
 
-            insertData.push({
-              rank: row.position,
-              teamName: canonicalName.trim(),
-              teamLogo: `https://img.sofascore.com/api/v1/team/${row.team.id}/image`,
-              points: row.points,
-              played: row.matches,
-              win: row.wins,
-              draw: row.draws,
-              lose: row.losses,
-              goalsFor: row.scoresFor,
-              goalsAgainst: row.scoresAgainst,
-              goalsDiff: row.scoresFor - row.scoresAgainst,
-              tournamentSeasonId,
-            });
-          }
+            await tx.standing.createMany({ data: insertData });
+          },
+          {
+            isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+            maxWait: 10000,
+            timeout: 30000,
+          },
+        );
 
-          await tx.standing.createMany({ data: insertData });
-        },
-        { maxWait: 10000, timeout: 30000 },
-      );
-
-      totalUpdated += rows.length;
+        totalUpdated += rows.length;
+      } catch (dbError) {
+        console.error(
+          `[standings] Помилка збереження таблиці для турніру ${tournament.slug}:`,
+          dbError,
+        );
+        skippedTournaments.push(tournament.slug);
+      }
     }
 
     if (totalUpdated > 0) {
@@ -234,7 +264,11 @@ export async function executeStandingsSync(
         revalidatePath(`/${locale}/standings`, "layout");
         revalidatePath(`/${locale}/admin/tournaments/standings`);
         revalidatePath(`/${locale}/news`, "layout");
-        revalidatePath(`/${locale}/`);
+        revalidatePath(`/${locale}`);
+      });
+    } else if (resolvedSeasonsCount > 0) {
+      LOCALES.forEach((locale) => {
+        revalidatePath(`/${locale}/admin/tournaments/standings`);
       });
     }
 
@@ -248,6 +282,7 @@ export async function executeStandingsSync(
     return {
       success: true,
       updated: totalUpdated,
+      skipped: skippedTournaments,
       message:
         skippedTournaments.length > 0
           ? `Оновлено ${totalUpdated} команд. Пропущено: ${skippedTournaments.join(", ")} (див. логи сервера).`
@@ -276,9 +311,12 @@ export async function executeTournamentSeasonsBootstrap(
     const season = validSeasonId
       ? await prisma.season.findFirst({
           where: { id: validSeasonId, deletedAt: null },
+          select: { id: true, name: true, startDate: true, endDate: true },
         })
       : await prisma.season.findFirst({
           where: { isActive: true, deletedAt: null },
+          orderBy: { startDate: "desc" },
+          select: { id: true, name: true, startDate: true, endDate: true },
         });
 
     if (!season) {
@@ -291,6 +329,7 @@ export async function executeTournamentSeasonsBootstrap(
         sofascoreId: { not: null },
         deletedAt: null,
       },
+      select: { id: true, slug: true, sofascoreId: true },
     });
 
     if (tournaments.length === 0) {
@@ -301,9 +340,14 @@ export async function executeTournamentSeasonsBootstrap(
       };
     }
 
+    getRapidApiKey();
+
     const results: TournamentBootstrapItem[] = [];
 
     for (const tournament of tournaments) {
+      if (results.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
       const saved = await resolveAndSaveTournamentSeason(tournament, season);
 
       results.push(
@@ -318,19 +362,28 @@ export async function executeTournamentSeasonsBootstrap(
     }
 
     const failed = results.filter((r) => !r.success);
+    const resolvedCount = results.length - failed.length;
 
-    if (results.some((r) => r.success)) {
+    if (resolvedCount > 0) {
       LOCALES.forEach((locale) => {
         revalidatePath(`/${locale}/admin/tournaments/standings`);
         revalidatePath(`/${locale}/standings`, "layout");
       });
     }
 
+    if (resolvedCount === 0 && failed.length > 0) {
+      return {
+        success: false,
+        message: `Не вдалося резолвити жоден турнір (${failed.map((f) => f.slug).join(", ")}). Див. логи сервера.`,
+        results,
+      };
+    }
+
     return {
       success: true,
       message:
         failed.length > 0
-          ? `Резолвлено ${results.length - failed.length}/${results.length}. Не вдалося: ${failed
+          ? `Резолвлено ${resolvedCount}/${results.length}. Не вдалося: ${failed
               .map((f) => f.slug)
               .join(", ")} (див. логи сервера).`
           : `Успішно резолвлено всі ${results.length} турнірів для сезону ${season.name}.`,

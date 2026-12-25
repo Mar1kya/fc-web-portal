@@ -53,6 +53,7 @@ function revalidateExpiredOrderPaths(orderId: string) {
     revalidatePath(`/${loc}/admin`);
     revalidatePath(`/${loc}/admin/shop/orders`);
     revalidatePath(`/${loc}/admin/shop/orders/${orderId}`);
+    revalidatePath(`/${loc}/shop`, "layout");
     revalidatePath(`/${loc}/shop/order/${orderId}`);
     revalidatePath(`/${loc}/profile/history`);
   });
@@ -66,6 +67,7 @@ export async function retryPayment(orderId: string) {
   const validOrderId = parsedOrderId.data;
 
   try {
+    const locale = await getLocale();
     const ip = await getClientIp();
     const ipLimit = await checkRateLimit(
       `retry-payment:ip:${ip}`,
@@ -75,17 +77,35 @@ export async function retryPayment(orderId: string) {
     if (!ipLimit.allowed) {
       return {
         error: "rateLimited",
-        retryAfter: formatRetryAfter(ipLimit.retryAfterMs ?? 0),
+        retryAfter: formatRetryAfter(ipLimit.retryAfterMs ?? 0, locale),
       };
     }
 
-    const locale = await getLocale();
-
     const order = await prisma.order.findFirst({
       where: { id: validOrderId, deletedAt: null },
-      include: {
+      select: {
+        id: true,
+        userId: true,
+        paymentMethod: true,
+        isPaid: true,
+        status: true,
+        createdAt: true,
+        stripeSessionId: true,
         orderItems: {
-          include: { product: { include: { translations: true } } },
+          select: {
+            size: true,
+            customName: true,
+            customNumber: true,
+            fixedPrice: true,
+            quantity: true,
+            product: {
+              select: {
+                translations: {
+                  select: { language: true, name: true },
+                },
+              },
+            },
+          },
         },
       },
     });
@@ -116,7 +136,7 @@ export async function retryPayment(orderId: string) {
     if (!orderLimit.allowed) {
       return {
         error: "rateLimited",
-        retryAfter: formatRetryAfter(orderLimit.retryAfterMs ?? 0),
+        retryAfter: formatRetryAfter(orderLimit.retryAfterMs ?? 0, locale),
       };
     }
 

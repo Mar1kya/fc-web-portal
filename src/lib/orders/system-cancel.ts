@@ -4,7 +4,6 @@ import { stripe } from "@/lib/stripe";
 import { Prisma } from "../../../generated/prisma";
 import { PAYMENT_WINDOW_MS } from "../constants";
 
-
 export async function systemCancelExpiredOrder(orderId: string, graceMs = 0) {
   const cutoff = new Date(Date.now() - PAYMENT_WINDOW_MS - graceMs);
 
@@ -39,13 +38,21 @@ export async function systemCancelExpiredOrder(orderId: string, graceMs = 0) {
         },
       });
 
-      for (const i of order?.orderItems ?? []) {
-        if (i.variantId) {
-          await tx.productVariant.updateMany({
-            where: { id: i.variantId },
-            data: { stock: { increment: i.quantity } },
-          });
+      const stockByVariant = new Map<string, number>();
+      for (const item of order?.orderItems ?? []) {
+        if (item.variantId) {
+          stockByVariant.set(
+            item.variantId,
+            (stockByVariant.get(item.variantId) ?? 0) + item.quantity,
+          );
         }
+      }
+
+      for (const [variantId, quantity] of stockByVariant) {
+        await tx.productVariant.updateMany({
+          where: { id: variantId },
+          data: { stock: { increment: quantity } },
+        });
       }
 
       return {

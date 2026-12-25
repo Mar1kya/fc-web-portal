@@ -375,17 +375,17 @@ async function computeShopAnalytics(
   };
 }
 
+const getCachedShopAnalytics = unstable_cache(
+  async (period: AnalyticsPeriod) => computeShopAnalytics(period),
+  ["shop-analytics"],
+  {
+    revalidate: 120,
+    tags: [SHOP_ANALYTICS_CACHE_TAG],
+  },
+);
+
 export async function getShopAnalytics(
   period: AnalyticsPeriod,
 ): Promise<ShopAnalytics> {
-  const cached = unstable_cache(
-    () => computeShopAnalytics(period),
-    ["shop-analytics", period],
-    {
-      revalidate: 120,
-      tags: [SHOP_ANALYTICS_CACHE_TAG],
-    },
-  );
-
-  return cached();
+  return getCachedShopAnalytics(period);
 }

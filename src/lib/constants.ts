@@ -246,6 +246,7 @@ export type StandingsSortKey =
   | "goalDifference"
   | "points";
 export const RATE_LIMIT_MAX_RETRIES = 3;
+export const IP_CHARS_RE = /^[0-9a-fA-F:.]{2,64}$/;
 
 export const RETRY_IP_LIMIT = 15;
 export const RETRY_IP_WINDOW_MS = 10 * 60 * 1000;
@@ -295,6 +296,51 @@ export const ALLOWED_OPPONENT_LOGO_HOSTS = new Set([
   "api.sofascore.app",
 ]);
 
+export const ALLOWED_PROFILE_IMAGE_HOSTS = new Set([
+  "utfs.io",
+  "uploadthing.com",
+  "buinwmypxz.ufs.sh",
+  "lh3.googleusercontent.com",
+]);
+
+export const ALLOWED_TEAM_AVATAR_HOSTS = new Set([
+  "utfs.io",
+  "uploadthing.com",
+  "buinwmypxz.ufs.sh",
+  "img.sofascore.com",
+]);
+
 export const MAX_SLUG_BASE_LENGTH = 80;
 
 export const DELETE_BATCH_SIZE = 100;
+
+export const PASSWORD_CHANGE_USER_LIMIT = 5;
+export const PASSWORD_CHANGE_USER_WINDOW_MS = 15 * 60 * 1000;
+export const PASSWORD_CHANGE_IP_LIMIT = 20;
+export const PASSWORD_CHANGE_IP_WINDOW_MS = 60 * 60 * 1000;
+
+export const POSTGRES_INT4_MAX = 2_147_483_647;
+export const POSITIVE_INT_STR_RE = /^\d+$/;
+export const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+export const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+export const INT_STR_RE = /^\d+$/;
+
+export const STANDINGS_SYNC_ADMIN_LIMIT = 5;
+export const STANDINGS_SYNC_ADMIN_WINDOW_MS = 60 * 1000;
+export const BOOTSTRAP_ADMIN_LIMIT = 3;
+export const BOOTSTRAP_ADMIN_WINDOW_MS = 60 * 1000;
+
+export const ROSTER_SYNC_ADMIN_LIMIT = 3;
+export const ROSTER_SYNC_ADMIN_WINDOW_MS = 60 * 1000;
+export const VALID_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
+export const WEBHOOK_TX_MAX_RETRIES = 3;
+
+export const SECURITY_HEADERS = {
+  ...NO_STORE_HEADERS,
+  "Referrer-Policy": "no-referrer",
+  "X-Robots-Tag": "noindex, nofollow",
+};

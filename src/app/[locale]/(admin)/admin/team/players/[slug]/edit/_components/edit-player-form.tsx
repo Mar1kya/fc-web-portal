@@ -47,9 +47,9 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
     const [number, setNumber] = useState<number | "">(player.number);
     const [position, setPosition] = useState<PlayerPosition>(player.position);
     const [teamContext, setTeamContext] = useState<TeamContext>(player.teamContext);
-    const [nationality, setNationality] = useState<string>(player.nationality || "UKR");
-    const [height, setHeight] = useState<number | "">(player.height || "");
-    const [weight, setWeight] = useState<number | "">(player.weight || "");
+    const [nationality, setNationality] = useState<string>(player.nationality || "");
+    const [height, setHeight] = useState<number | "">(player.height ?? "");
+    const [weight, setWeight] = useState<number | "">(player.weight ?? "");
     const [birthDate, setBirthDate] = useState<string>(formattedBirthDate);
     const [avatarUrl, setAvatarUrl] = useState(player.avatar || "");
     const [isManualAvatar, setIsManualAvatar] = useState(player.isManualAvatar);
@@ -66,15 +66,15 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
         bio_uk: bioUk,
         name_en: nameEn,
         bio_en: bioEn,
-        number: Number(number) || 0,
+        number: number === "" ? "" : number,
         position,
         teamContext,
-        nationality,
-        height: height === "" ? undefined : Number(height),
-        weight: weight === "" ? undefined : Number(weight),
-        birthDate: birthDate ? new Date(birthDate) : undefined,
-        avatarUrl,
-        isManualAvatar,
+        nationality: nationality || null,
+        height: height === "" ? null : height,
+        weight: weight === "" ? null : weight,
+        birthDate: birthDate || null,
+        avatarUrl: avatarUrl || null,
+        isManualAvatar: avatarUrl ? isManualAvatar : false,
         mediaUrls,
         initialMatches,
         initialGoals,
@@ -82,6 +82,7 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
         initialCleanSheets,
         initialGoalsConceded,
     };
+
     const updatePlayerWithId = updatePlayer.bind(null, player.id, boundData);
     const [state, actionFn, isPending] = useActionState(updatePlayerWithId, undefined);
 
@@ -123,6 +124,7 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                         <div className="space-y-2 pt-2">
                             <Label className="text-base font-semibold">Біографія</Label>
                             <RichTextEditor value={bioUk} onChange={setBioUk} disabled={isPending} />
+                            {state?.errors?.bio_uk && <p className="text-red-500 text-sm">{state.errors.bio_uk[0]}</p>}
                         </div>
                     </TabsContent>
                     <TabsContent value="en" className="space-y-4 outline-none">
@@ -136,10 +138,12 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                 className="text-lg"
                                 disabled={isPending}
                             />
+                            {state?.errors?.name_en && <p className="text-red-500 text-sm">{state.errors.name_en[0]}</p>}
                         </div>
                         <div className="space-y-2 pt-2">
                             <Label className="text-base font-semibold">Біографія (Англійська)</Label>
                             <RichTextEditor value={bioEn} onChange={setBioEn} disabled={isPending} />
+                            {state?.errors?.bio_en && <p className="text-red-500 text-sm">{state.errors.bio_en[0]}</p>}
                         </div>
                     </TabsContent>
                 </Tabs>
@@ -165,7 +169,10 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                             type="button"
                                             size="icon"
                                             variant="destructive"
-                                            onClick={() => setAvatarUrl("")}
+                                            onClick={() => {
+                                                setAvatarUrl("");
+                                                setIsManualAvatar(false);
+                                            }}
                                             className="h-8 w-8 opacity-90 hover:opacity-100 shadow-sm"
                                         >
                                             <Trash2 className="w-4 h-4" />
@@ -215,11 +222,14 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                 </div>
                                 <Switch
                                     id="manual-avatar"
-                                    checked={isManualAvatar}
+                                    checked={Boolean(avatarUrl) && isManualAvatar}
                                     onCheckedChange={setIsManualAvatar}
-                                    disabled={isPending}
+                                    disabled={isPending || !avatarUrl}
                                 />
                             </div>
+                            {state?.errors?.avatarUrl && (
+                                <p className="text-red-500 text-xs">{state.errors.avatarUrl[0]}</p>
+                            )}
                         </CardContent>
                     </Card>
 
@@ -229,10 +239,13 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                             <CardDescription>Додаткові фото гравця (макс. 10 шт).</CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-4">
+                            {state?.errors?.mediaUrls && (
+                                <p className="text-red-500 text-sm">{state.errors.mediaUrls[0]}</p>
+                            )}
                             {mediaUrls.length > 0 && (
                                 <div className="grid grid-cols-2 gap-3">
                                     {mediaUrls.map((url, idx) => (
-                                        <div key={idx} className="relative group rounded-md overflow-hidden aspect-video border-2 border-border/50 hover:border-border transition-all">
+                                        <div key={url} className="relative group rounded-md overflow-hidden aspect-video border-2 border-border/50 hover:border-border transition-all">
                                             <Image src={url} alt={`Media ${idx}`} fill className="object-cover" unoptimized />
                                             <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2">
                                                 <Button
@@ -293,12 +306,16 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                     <CardContent className="space-y-4">
                         <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2">
-                                <Label htmlFor="number">Номер *</Label>
+                                <Label htmlFor="number">Номер <span className="text-red-500">*</span></Label>
                                 <Input
                                     id="number"
                                     type="number"
+                                    min={1}
+                                    max={99}
+                                    step={1}
+                                    inputMode="numeric"
                                     value={number}
-                                    onChange={(e) => setNumber(e.target.value ? Number(e.target.value) : "")}
+                                    onChange={(e) => setNumber(e.target.value === "" ? "" : Number(e.target.value))}
                                     disabled={isPending}
                                 />
                                 {state?.errors?.number && <p className="text-red-500 text-sm">{state.errors.number[0]}</p>}
@@ -356,8 +373,8 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                 value={birthDate}
                                 onChange={(e) => setBirthDate(e.target.value)}
                                 disabled={isPending}
-                                max={new Date().toISOString().split("T")[0]}
                             />
+                            {state?.errors?.birthDate && <p className="text-red-500 text-xs">{state.errors.birthDate[0]}</p>}
                         </div>
                         <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2">
@@ -365,20 +382,26 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                 <Input
                                     id="height"
                                     type="number"
+                                    step={1}
+                                    inputMode="numeric"
                                     value={height}
-                                    onChange={(e) => setHeight(e.target.value ? Number(e.target.value) : "")}
+                                    onChange={(e) => setHeight(e.target.value === "" ? "" : Number(e.target.value))}
                                     disabled={isPending}
                                 />
+                                {state?.errors?.height && <p className="text-red-500 text-xs">{state.errors.height[0]}</p>}
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="weight">Вага (кг)</Label>
                                 <Input
                                     id="weight"
                                     type="number"
+                                    step={1}
+                                    inputMode="numeric"
                                     value={weight}
-                                    onChange={(e) => setWeight(e.target.value ? Number(e.target.value) : "")}
+                                    onChange={(e) => setWeight(e.target.value === "" ? "" : Number(e.target.value))}
                                     disabled={isPending}
                                 />
+                                {state?.errors?.weight && <p className="text-red-500 text-xs">{state.errors.weight[0]}</p>}
                             </div>
                         </div>
                     </CardContent>
@@ -399,6 +422,7 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                 onChange={(e) => setInitialMatches(Number(e.target.value) || 0)}
                                 disabled={isPending}
                             />
+                            {state?.errors?.initialMatches && <p className="text-red-500 text-xs">{state.errors.initialMatches[0]}</p>}
                         </div>
                         {isGoalkeeper ? (
                             <>
@@ -416,6 +440,9 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                     {initialCleanSheets > initialMatches && (
                                         <p className="text-sm text-red-500 font-medium">Сухих матчів не може бути більше, ніж зіграних!</p>
                                     )}
+                                    {state?.errors?.initialCleanSheets && (
+                                        <p className="text-sm text-red-500 font-medium">{state.errors.initialCleanSheets[0]}</p>
+                                    )}
                                 </div>
                                 <div className="space-y-2">
                                     <Label htmlFor="initialGoalsConceded">Пропущені голи</Label>
@@ -427,6 +454,7 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                         onChange={(e) => setInitialGoalsConceded(Number(e.target.value) || 0)}
                                         disabled={isPending}
                                     />
+                                    {state?.errors?.initialGoalsConceded && <p className="text-red-500 text-xs">{state.errors.initialGoalsConceded[0]}</p>}
                                 </div>
                             </>
                         ) : (
@@ -441,6 +469,7 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                         onChange={(e) => setInitialGoals(Number(e.target.value) || 0)}
                                         disabled={isPending}
                                     />
+                                    {state?.errors?.initialGoals && <p className="text-red-500 text-xs">{state.errors.initialGoals[0]}</p>}
                                 </div>
                                 <div className="space-y-2">
                                     <Label htmlFor="initialAssists">Асисти</Label>
@@ -452,6 +481,7 @@ export function EditPlayerForm({ player }: { player: PlayerWithRelations }) {
                                         onChange={(e) => setInitialAssists(Number(e.target.value) || 0)}
                                         disabled={isPending}
                                     />
+                                    {state?.errors?.initialAssists && <p className="text-red-500 text-xs">{state.errors.initialAssists[0]}</p>}
                                 </div>
                             </>
                         )}

@@ -27,6 +27,7 @@ type ProfileUser = {
 
 export default function ProfileForm({ user }: ProfileUser) {
     const t = useTranslations("ProfilePage.ProfileForm");
+    const [name, setName] = useState(user.name || "");
     const [imageUrl, setImageUrl] = useState<string | null>(user.image);
     const [isUploading, setIsUploading] = useState(false);
     const highResImage = imageUrl ? getHighResImage(imageUrl) : null;
@@ -52,7 +53,14 @@ export default function ProfileForm({ user }: ProfileUser) {
                                 <p className="text-sm text-muted-foreground">{t("nameDescription")}</p>
                             </div>
                             <div className="w-full sm:max-w-xs flex flex-col gap-1.5">
-                                <Input id="name" name="name" type="text" defaultValue={user.name || ""} className="w-full" />
+                                <Input
+                                    id="name"
+                                    name="name"
+                                    type="text"
+                                    value={name}
+                                    onChange={(e) => setName(e.target.value)}
+                                    className="w-full"
+                                />
                                 {state?.errors?.name && <p className="text-red-500 text-sm">{state.errors.name[0]}</p>}
                             </div>
                         </Field>
@@ -142,7 +150,7 @@ export default function ProfileForm({ user }: ProfileUser) {
                                 onClientUploadComplete={(res) => {
                                     setIsUploading(false);
                                     if (res && res.length > 0) {
-                                        setImageUrl(res[0].url);
+                                        setImageUrl(res[0].ufsUrl || res[0].url);
                                         toast.success(t("photoUploadedSuccess"));
                                     }
                                 }}
@@ -163,6 +171,9 @@ export default function ProfileForm({ user }: ProfileUser) {
                         </div>
                     </div>
                     <span className="text-sm text-muted-foreground">{t("profilePhoto")}</span>
+                    {state?.errors?.image && (
+                        <p className="text-red-500 text-sm text-center mt-1">{state.errors.image[0]}</p>
+                    )}
                 </div>
             </form>
         </div>

@@ -8,36 +8,46 @@ const intlMiddleware = createMiddleware(routing);
 const protectedPages = ["/profile", "/admin"];
 const adminPages = ["/admin"];
 
+function isRouteMatch(pathname: string, route: string): boolean {
+  return pathname === route || pathname.startsWith(`${route}/`);
+}
+
 export default auth((req) => {
   const { nextUrl } = req;
   const session = req.auth;
-  const isLoggedIn = !!session;
+  const isLoggedIn = Boolean(session?.user?.id);
   const userRole = session?.user?.role;
 
-  const firstSegment = nextUrl.pathname.split("/")[1];
+  const normalizedPathname = nextUrl.pathname.replace(/\/{2,}/g, "/");
+  const firstSegment = normalizedPathname.split("/")[1];
 
   const hasLocale = (routing.locales as readonly string[]).includes(
     firstSegment,
   );
 
   const pathname = hasLocale
-    ? nextUrl.pathname.replace(`/${firstSegment}`, "") || "/"
-    : nextUrl.pathname;
+    ? normalizedPathname.slice(firstSegment.length + 1) || "/"
+    : normalizedPathname;
 
   const redirectTo = (path: string) => {
     const url = nextUrl.clone();
-    url.pathname = hasLocale ? `/${firstSegment}${path}` : path;
+    const prefix =
+      hasLocale && firstSegment !== routing.defaultLocale
+        ? `/${firstSegment}`
+        : "";
+    url.pathname = path === "/" ? prefix || "/" : `${prefix}${path}`;
+    url.search = "";
     return NextResponse.redirect(url);
   };
 
   if (
     !isLoggedIn &&
-    protectedPages.some((route) => pathname.startsWith(route))
+    protectedPages.some((route) => isRouteMatch(pathname, route))
   ) {
     return redirectTo("/login");
   }
 
-  if (adminPages.some((route) => pathname.startsWith(route))) {
+  if (adminPages.some((route) => isRouteMatch(pathname, route))) {
     if (userRole !== "ADMIN") {
       return redirectTo("/");
     }

@@ -185,7 +185,10 @@
         "noPasswordSetOAuth": "You signed in with Google and don't have a current password.",
         "wrongCurrentPassword": "Wrong current password",
         "profileUpdated": "Profile updated successfully!",
-        "defaultError": "An error occurred while updating the profile. Please try again."
+        "defaultError": "An error occurred while updating the profile. Please try again.",
+        "nameTooLong": "Name is too long (max 100 characters)",
+        "invalidImageUrl": "Invalid profile photo URL",
+        "tooManyAttempts": "Too many password change attempts. Please try again in {time}."
       }
     },
     "History": {

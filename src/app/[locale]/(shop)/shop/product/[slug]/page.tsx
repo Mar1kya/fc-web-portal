@@ -18,7 +18,10 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     const tMeta = await getTranslations("Shop.ProductPage.Metadata");
     const product = await prisma.product.findUnique({
         where: { slug, deletedAt: null, isArchived: false },
-        include: { translations: true, media: { take: 1 } },
+        include: {
+            translations: true,
+            media: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1 },
+        },
     });
 
     if (!product) {
@@ -60,7 +63,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
         where: { slug, deletedAt: null, isArchived: false },
         include: {
             translations: true,
-            media: true,
+            media: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
             category: { include: { translations: true } },
             variants: { orderBy: { position: 'asc' } },
             color: { include: { translations: true } }

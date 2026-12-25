@@ -2,13 +2,14 @@ import "server-only";
 
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { PlayerPosition, TeamContext } from "../../../generated/prisma";
+import { PlayerPosition, Prisma, TeamContext } from "../../../generated/prisma";
 import {
   LOCALES,
   SOFASCORE_TEAM_IDS,
   TEAM_CONTEXT_PRIORITY,
+  VALID_SLUG_RE,
 } from "@/lib/constants";
-import { teamContextSchema } from "@/lib/schemas";
+import { sofascoreSquadItemSchema, teamContextSchema } from "@/lib/schemas";
 import { getRapidApiKey, SOFA_FETCH_TIMEOUT_MS } from "@/lib/sofascore-config";
 import { generatePlayerSlug } from "@/lib/utils/slugify";
 
@@ -23,6 +24,9 @@ export type SyncRosterResult =
       success: false;
       message: string;
     };
+
+const MIN_EXISTING_FOR_DROP_GUARD = 10;
+const MIN_RETENTION_RATIO = 0.5;
 
 const mapPosition = (positionCode?: string | null): PlayerPosition => {
   switch (positionCode) {
@@ -39,6 +43,50 @@ const mapPosition = (positionCode?: string | null): PlayerPosition => {
   }
 };
 
+function parseJerseyNumber(raw: string | number | null | undefined): number {
+  if (raw === null || raw === undefined) return 0;
+  const num = typeof raw === "number" ? raw : Number(String(raw).trim());
+  if (!Number.isInteger(num) || num < 0 || num > 99) return 0;
+  return num;
+}
+
+function parseBirthDateTimestamp(ts: number | null | undefined): Date | null {
+  if (typeof ts !== "number" || !Number.isFinite(ts)) return null;
+  const parsed = new Date(ts * 1000);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const year = parsed.getUTCFullYear();
+  if (year < 1920 || parsed.getTime() > Date.now()) return null;
+  return parsed;
+}
+
+async function resolveUniqueSyncedSlug(
+  tx: Prisma.TransactionClient,
+  name: string,
+  number: number,
+  sofascoreId: number,
+): Promise<string> {
+  const generated = generatePlayerSlug(name, number).trim();
+  const baseSlug =
+    generated && VALID_SLUG_RE.test(generated)
+      ? generated
+      : `player-${sofascoreId}`;
+
+  const existing = await tx.player.findUnique({
+    where: { slug: baseSlug },
+    select: { id: true },
+  });
+  if (!existing) return baseSlug;
+
+  const suffixed = `${baseSlug}-${sofascoreId}`;
+  const existingSuffixed = await tx.player.findUnique({
+    where: { slug: suffixed },
+    select: { id: true },
+  });
+  if (!existingSuffixed) return suffixed;
+
+  return `player-${sofascoreId}`;
+}
+
 export function revalidatePlayerPaths(
   slugs: Array<string | null | undefined> = [],
 ) {
@@ -52,6 +100,7 @@ export function revalidatePlayerPaths(
   );
 
   LOCALES.forEach((locale) => {
+    revalidatePath(`/${locale}/admin`);
     revalidatePath(`/${locale}/admin/team`);
     revalidatePath(`/${locale}/admin/team/players`);
     revalidatePath(`/${locale}/team`);
@@ -112,130 +161,223 @@ export async function executeRosterSync(
       };
     }
 
-    const data = await response.json();
-    const playersData = data.players || [];
+    const rawData: unknown = await response.json();
+    const rawPlayers: unknown[] =
+      typeof rawData === "object" &&
+      rawData !== null &&
+      "players" in rawData &&
+      Array.isArray(rawData.players)
+        ? rawData.players
+        : [];
 
-    if (playersData.length === 0) {
+    const dedupedPlayers = new Map<
+      number,
+      ReturnType<typeof sofascoreSquadItemSchema.parse>["player"]
+    >();
+
+    for (const item of rawPlayers) {
+      const parsed = sofascoreSquadItemSchema.safeParse(item);
+      if (parsed.success && !dedupedPlayers.has(parsed.data.player.id)) {
+        dedupedPlayers.set(parsed.data.player.id, parsed.data.player);
+      }
+    }
+
+    const validPlayers = Array.from(dedupedPlayers.values());
+
+    if (validPlayers.length === 0) {
+      console.error(
+        `[roster-sync] Порожній або невалідний склад для ${teamContext}: ${JSON.stringify(rawData).slice(0, 300)}`,
+      );
       return {
         success: false,
-        message: "Гравців не знайдено.",
+        message: "Гравців не знайдено або відповідь API некоректна.",
       };
     }
 
-    let createdCount = 0;
-    let updatedCount = 0;
-    let removedCount = 0;
+    const currentSquadSofaIds = Array.from(dedupedPlayers.keys());
 
-    const affectedSlugs: string[] = [];
-    const currentSquadSofaIds = new Set<number>(
-      playersData.map((item: { player: { id: number } }) => item.player.id),
-    );
+    const { createdCount, updatedCount, removedCount, affectedSlugs } =
+      await prisma.$transaction(
+        async (tx) => {
+          let created = 0;
+          let updated = 0;
+          let removed = 0;
+          const slugs: string[] = [];
 
-    await prisma.$transaction(
-      async (tx) => {
-        for (const item of playersData) {
-          const playerData = item.player;
-          const sofascoreId = playerData.id;
-          const name = playerData.name;
-          const position = mapPosition(playerData.position);
-          const number = Number(playerData.jerseyNumber) || 0;
-          const height = playerData.height || null;
-          const birthDate = playerData.dateOfBirthTimestamp
-            ? new Date(playerData.dateOfBirthTimestamp * 1000)
-            : null;
-          const nationality = playerData.country?.alpha3 || null;
-          const avatar = `https://img.sofascore.com/api/v1/player/${sofascoreId}/image`;
+          const [activeSyncedCount, existingPlayers] = await Promise.all([
+            tx.player.count({
+              where: {
+                teamContext,
+                deletedAt: null,
+                sofascoreId: { not: null },
+              },
+            }),
+            tx.player.findMany({
+              where: { sofascoreId: { in: currentSquadSofaIds } },
+              select: {
+                id: true,
+                sofascoreId: true,
+                slug: true,
+                number: true,
+                position: true,
+                height: true,
+                birthDate: true,
+                nationality: true,
+                avatar: true,
+                isManualAvatar: true,
+                teamContext: true,
+                deletedAt: true,
+              },
+            }),
+          ]);
 
-          const slug = generatePlayerSlug(name, number);
+          const existingBySofaId = new Map(
+            existingPlayers
+              .filter(
+                (p): p is typeof p & { sofascoreId: number } =>
+                  p.sofascoreId !== null,
+              )
+              .map((p): [number, typeof p] => [p.sofascoreId, p]),
+          );
 
-          const existingPlayer = await tx.player.findUnique({
-            where: { sofascoreId },
-          });
+          for (const playerData of validPlayers) {
+            const sofascoreId = playerData.id;
+            const name = playerData.name;
+            const position = mapPosition(playerData.position);
+            const number = parseJerseyNumber(playerData.jerseyNumber);
+            const height = playerData.height ?? null;
+            const birthDate = parseBirthDateTimestamp(
+              playerData.dateOfBirthTimestamp,
+            );
+            const nationality = playerData.country?.alpha3 ?? null;
+            const avatar = `https://img.sofascore.com/api/v1/player/${sofascoreId}/image`;
 
-          if (existingPlayer) {
-            const newAvatar = !existingPlayer.isManualAvatar
-              ? avatar
-              : existingPlayer.avatar;
+            const existingPlayer = existingBySofaId.get(sofascoreId);
 
-            const isBeingRestored = existingPlayer.deletedAt !== null;
-            const shouldUpgradeTeamContext =
-              existingPlayer.teamContext !== teamContext &&
-              TEAM_CONTEXT_PRIORITY[teamContext] <
-                TEAM_CONTEXT_PRIORITY[existingPlayer.teamContext];
+            if (existingPlayer) {
+              const resolvedNumber =
+                number > 0 ? number : existingPlayer.number;
+              const newAvatar = !existingPlayer.isManualAvatar
+                ? avatar
+                : existingPlayer.avatar;
 
-            const hasChanges =
-              existingPlayer.number !== number ||
-              existingPlayer.position !== position ||
-              existingPlayer.height !== height ||
-              existingPlayer.nationality !== nationality ||
-              existingPlayer.avatar !== newAvatar ||
-              existingPlayer.birthDate?.getTime() !== birthDate?.getTime() ||
-              shouldUpgradeTeamContext ||
-              isBeingRestored;
+              const isBeingRestored = existingPlayer.deletedAt !== null;
+              const shouldUpdateTeamContext =
+                existingPlayer.teamContext !== teamContext &&
+                (isBeingRestored ||
+                  TEAM_CONTEXT_PRIORITY[teamContext] <
+                    TEAM_CONTEXT_PRIORITY[existingPlayer.teamContext]);
 
-            if (hasChanges) {
-              await tx.player.update({
-                where: { id: existingPlayer.id },
+              const hasChanges =
+                existingPlayer.number !== resolvedNumber ||
+                existingPlayer.position !== position ||
+                existingPlayer.height !== height ||
+                existingPlayer.nationality !== nationality ||
+                existingPlayer.avatar !== newAvatar ||
+                existingPlayer.birthDate?.getTime() !== birthDate?.getTime() ||
+                shouldUpdateTeamContext ||
+                isBeingRestored;
+
+              if (hasChanges) {
+                await tx.player.update({
+                  where: { id: existingPlayer.id },
+                  data: {
+                    number: resolvedNumber,
+                    position,
+                    height,
+                    birthDate,
+                    nationality,
+                    ...(shouldUpdateTeamContext ? { teamContext } : {}),
+                    deletedAt: null,
+                    ...(!existingPlayer.isManualAvatar ? { avatar } : {}),
+                  },
+                  select: { id: true },
+                });
+                updated++;
+                slugs.push(existingPlayer.slug);
+              }
+            } else {
+              const slug = await resolveUniqueSyncedSlug(
+                tx,
+                name,
+                number,
+                sofascoreId,
+              );
+
+              await tx.player.create({
                 data: {
+                  slug,
+                  sofascoreId,
                   number,
                   position,
                   height,
                   birthDate,
                   nationality,
-                  ...(shouldUpgradeTeamContext ? { teamContext } : {}),
-                  deletedAt: null,
-                  ...(!existingPlayer.isManualAvatar ? { avatar } : {}),
+                  avatar,
+                  teamContext,
+                  translations: {
+                    create: [
+                      { language: "uk", name },
+                      { language: "en", name },
+                    ],
+                  },
                 },
+                select: { id: true },
               });
-              updatedCount++;
-              affectedSlugs.push(existingPlayer.slug);
+              created++;
+              slugs.push(slug);
             }
-          } else {
-            await tx.player.create({
-              data: {
-                slug,
-                sofascoreId,
-                number,
-                position,
-                height,
-                birthDate,
-                nationality,
-                avatar,
-                teamContext,
-                translations: {
-                  create: [
-                    { language: "uk", name },
-                    { language: "en", name },
-                  ],
-                },
-              },
-            });
-            createdCount++;
-            affectedSlugs.push(slug);
           }
-        }
 
-        const playersNoLongerInSquad = await tx.player.findMany({
-          where: {
-            teamContext,
-            deletedAt: null,
-            sofascoreId: { not: null },
-            NOT: { sofascoreId: { in: Array.from(currentSquadSofaIds) } },
-          },
-          select: { id: true, slug: true },
-        });
+          const isSuspiciouslyTruncated =
+            activeSyncedCount >= MIN_EXISTING_FOR_DROP_GUARD &&
+            validPlayers.length <
+              Math.ceil(activeSyncedCount * MIN_RETENTION_RATIO);
 
-        if (playersNoLongerInSquad.length > 0) {
-          await tx.player.updateMany({
-            where: { id: { in: playersNoLongerInSquad.map((p) => p.id) } },
-            data: { deletedAt: new Date() },
+          if (isSuspiciouslyTruncated) {
+            console.warn(
+              `[roster-sync] Пропущено авто-архівування для ${teamContext}: API повернуло ${validPlayers.length} гравців при ${activeSyncedCount} активних.`,
+            );
+            return {
+              createdCount: created,
+              updatedCount: updated,
+              removedCount: removed,
+              affectedSlugs: slugs,
+            };
+          }
+
+          const playersNoLongerInSquad = await tx.player.findMany({
+            where: {
+              teamContext,
+              deletedAt: null,
+              sofascoreId: { not: null },
+              NOT: { sofascoreId: { in: currentSquadSofaIds } },
+            },
+            select: { id: true, slug: true },
           });
-          removedCount = playersNoLongerInSquad.length;
-          affectedSlugs.push(...playersNoLongerInSquad.map((p) => p.slug));
-        }
-      },
-      { maxWait: 10000, timeout: 30000 },
-    );
+
+          if (playersNoLongerInSquad.length > 0) {
+            await tx.player.updateMany({
+              where: { id: { in: playersNoLongerInSquad.map((p) => p.id) } },
+              data: { deletedAt: new Date() },
+            });
+            removed = playersNoLongerInSquad.length;
+            slugs.push(...playersNoLongerInSquad.map((p) => p.slug));
+          }
+
+          return {
+            createdCount: created,
+            updatedCount: updated,
+            removedCount: removed,
+            affectedSlugs: slugs,
+          };
+        },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+          maxWait: 10000,
+          timeout: 30000,
+        },
+      );
 
     if (affectedSlugs.length > 0) {
       revalidatePlayerPaths(affectedSlugs);

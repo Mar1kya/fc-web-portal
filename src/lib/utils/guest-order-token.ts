@@ -63,25 +63,25 @@ export function generateGuestOrderToken(
   return `${payload}.${sig}`;
 }
 
-export function verifyGuestOrderToken(
+function verifyGuestOrderTokenExpiry(
   orderId: string,
   token: string | null | undefined,
-): boolean {
-  if (!isValidOrderId(orderId)) return false;
+): number | null {
+  if (!isValidOrderId(orderId)) return null;
   if (
     typeof token !== "string" ||
     token.length === 0 ||
     token.length > MAX_TOKEN_LENGTH
   ) {
-    return false;
+    return null;
   }
 
   const parts = token.split(".");
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
 
   const [payloadB64, sigB64] = parts;
   if (!BASE64URL_RE.test(payloadB64) || !BASE64URL_RE.test(sigB64)) {
-    return false;
+    return null;
   }
 
   let rawExpiresAt: string;
@@ -90,24 +90,31 @@ export function verifyGuestOrderToken(
     rawExpiresAt = Buffer.from(payloadB64, "base64url").toString("utf8");
     providedSignature = Buffer.from(sigB64, "base64url").toString("utf8");
   } catch {
-    return false;
+    return null;
   }
 
-  if (!/^\d{1,16}$/.test(rawExpiresAt)) return false;
-  if (!/^[0-9a-f]{64}$/.test(providedSignature)) return false;
+  if (!/^\d{1,16}$/.test(rawExpiresAt)) return null;
+  if (!/^[0-9a-f]{64}$/.test(providedSignature)) return null;
 
   const expiresAtMs = Number(rawExpiresAt);
   if (!Number.isSafeInteger(expiresAtMs) || Date.now() > expiresAtMs) {
-    return false;
+    return null;
   }
 
   const expectedSignature = sign(orderId, expiresAtMs);
   const expectedBuf = Buffer.from(expectedSignature, "hex");
   const providedBuf = Buffer.from(providedSignature, "hex");
 
-  if (expectedBuf.length !== providedBuf.length) return false;
+  if (expectedBuf.length !== providedBuf.length) return null;
 
-  return timingSafeEqual(expectedBuf, providedBuf);
+  return timingSafeEqual(expectedBuf, providedBuf) ? expiresAtMs : null;
+}
+
+export function verifyGuestOrderToken(
+  orderId: string,
+  token: string | null | undefined,
+): boolean {
+  return verifyGuestOrderTokenExpiry(orderId, token) !== null;
 }
 
 export function buildGuestOrderCookieConfig(
@@ -115,13 +122,18 @@ export function buildGuestOrderCookieConfig(
   existingToken?: string,
 ): GuestOrderCookieConfig {
   let token: string;
+  let maxAge: number;
+
   if (existingToken !== undefined) {
-    if (!verifyGuestOrderToken(orderId, existingToken)) {
+    const expiresAtMs = verifyGuestOrderTokenExpiry(orderId, existingToken);
+    if (expiresAtMs === null) {
       throw new Error("Invalid existingToken for guest cookie");
     }
     token = existingToken;
+    maxAge = Math.max(1, Math.floor((expiresAtMs - Date.now()) / 1000));
   } else {
     token = generateGuestOrderToken(orderId);
+    maxAge = Math.floor(DEFAULT_TTL_MS / 1000);
   }
 
   return {
@@ -132,7 +144,7 @@ export function buildGuestOrderCookieConfig(
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
       path: "/",
-      maxAge: Math.floor(DEFAULT_TTL_MS / 1000),
+      maxAge,
     },
   };
 }

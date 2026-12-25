@@ -33,10 +33,11 @@ export function EditTournamentForm({ tournament }: EditTournamentFormProps) {
     const [hasStandings, setHasStandings] = useState(tournament.hasStandings);
     const [teamContext, setTeamContext] = useState<TeamContext>(tournament.teamContext);
 
+    const trimmedSofascoreId = sofascoreId.trim();
     const boundData: BoundTournamentData = {
         name_uk: nameUk,
         name_en: nameEn,
-        sofascoreId: sofascoreId ? Number(sofascoreId) : null,
+        sofascoreId: trimmedSofascoreId === "" ? null : trimmedSofascoreId,
         hasStandings,
         teamContext,
     };
@@ -59,8 +60,18 @@ export function EditTournamentForm({ tournament }: EditTournamentFormProps) {
             <div className="xl:col-span-2 space-y-6 flex flex-col">
                 <Tabs defaultValue="uk" className="w-full border rounded-lg bg-card p-4 sm:p-6 shadow-sm">
                     <TabsList className="grid w-full grid-cols-2 max-w-100 mb-6">
-                        <TabsTrigger value="uk">Українська версія</TabsTrigger>
-                        <TabsTrigger value="en">Англійська версія</TabsTrigger>
+                        <TabsTrigger value="uk" className="gap-1.5">
+                            Українська версія
+                            {state?.errors?.name_uk && (
+                                <span className="h-2 w-2 rounded-full bg-red-500" aria-hidden="true" />
+                            )}
+                        </TabsTrigger>
+                        <TabsTrigger value="en" className="gap-1.5">
+                            Англійська версія
+                            {state?.errors?.name_en && (
+                                <span className="h-2 w-2 rounded-full bg-red-500" aria-hidden="true" />
+                            )}
+                        </TabsTrigger>
                     </TabsList>
                     <TabsContent value="uk" className="space-y-4 outline-none">
                         <div className="space-y-2">
@@ -133,7 +144,8 @@ export function EditTournamentForm({ tournament }: EditTournamentFormProps) {
                             <Label htmlFor="sofascoreId">SofaScore ID (Опціонально)</Label>
                             <Input
                                 id="sofascoreId"
-                                type="number"
+                                type="text"
+                                inputMode="numeric"
                                 placeholder="Наприклад: 325"
                                 value={sofascoreId}
                                 onChange={(e) => setSofascoreId(e.target.value)}
@@ -144,18 +156,22 @@ export function EditTournamentForm({ tournament }: EditTournamentFormProps) {
                             </p>
                             {state?.errors?.sofascoreId && <p className="text-red-500 text-sm">{state.errors.sofascoreId[0]}</p>}
                         </div>
-                        <div className="flex flex-row items-center justify-between rounded-lg border p-3 shadow-sm">
-                            <div className="space-y-0.5">
-                                <Label className="text-sm font-medium">Турнірна таблиця</Label>
-                                <p className="text-[12px] text-muted-foreground leading-tight">
-                                    Увімкніть, якщо турнір має таблицю очок (наприклад, УПЛ).
-                                </p>
+                        <div className="space-y-1.5">
+                            <div className="flex flex-row items-center justify-between rounded-lg border p-3 shadow-sm">
+                                <div className="space-y-0.5">
+                                    <Label htmlFor="hasStandings" className="text-sm font-medium">Турнірна таблиця</Label>
+                                    <p className="text-[12px] text-muted-foreground leading-tight">
+                                        Увімкніть, якщо турнір має таблицю очок (наприклад, УПЛ).
+                                    </p>
+                                </div>
+                                <Switch
+                                    id="hasStandings"
+                                    checked={hasStandings}
+                                    onCheckedChange={setHasStandings}
+                                    disabled={isPending}
+                                />
                             </div>
-                            <Switch 
-                                checked={hasStandings} 
-                                onCheckedChange={setHasStandings} 
-                                disabled={isPending}
-                            />
+                            {state?.errors?.hasStandings && <p className="text-red-500 text-sm">{state.errors.hasStandings[0]}</p>}
                         </div>
                     </CardContent>
                 </Card>

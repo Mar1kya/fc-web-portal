@@ -7,14 +7,15 @@ import { getRapidApiKey, SOFA_FETCH_TIMEOUT_MS } from "@/lib/sofascore-config";
 import { sofascoreSeasonRowSchema } from "../schemas";
 
 type SofascoreSeasonRow = z.infer<typeof sofascoreSeasonRowSchema>;
+type SeasonLookupFields = Pick<Season, "id" | "name" | "startDate" | "endDate">;
 
 function normalizeSeasonYear(rawYear: string): string {
-  return rawYear.trim().replace(/-/g, "/");
+  return rawYear.trim().replace(/\s*[-/]\s*/g, "/");
 }
 
 function findMatchingSofascoreSeason(
   seasons: SofascoreSeasonRow[],
-  season: Season,
+  season: SeasonLookupFields,
 ): SofascoreSeasonRow | undefined {
   const startFull = season.startDate.getUTCFullYear();
   const endFull = season.endDate.getUTCFullYear();
@@ -25,6 +26,7 @@ function findMatchingSofascoreSeason(
     const splitCandidates = new Set([
       `${startShort}/${endShort}`,
       `${startFull}/${endFull}`,
+      `${startFull}/${endShort}`,
     ]);
 
     const splitMatch = seasons.find((s) =>
@@ -38,14 +40,12 @@ function findMatchingSofascoreSeason(
     );
   }
 
-  return seasons.find(
-    (s) => normalizeSeasonYear(s.year) === String(startFull),
-  );
+  return seasons.find((s) => normalizeSeasonYear(s.year) === String(startFull));
 }
 
 export async function resolveSofascoreSeasonId(
   tournament: Pick<Tournament, "id" | "slug" | "sofascoreId">,
-  season: Season,
+  season: SeasonLookupFields,
 ): Promise<{ sofascoreSeasonId: number; year: string } | null> {
   if (!tournament.sofascoreId) return null;
 
@@ -115,7 +115,7 @@ export async function resolveSofascoreSeasonId(
 
 export async function resolveAndSaveTournamentSeason(
   tournament: Pick<Tournament, "id" | "slug" | "sofascoreId">,
-  season: Season,
+  season: SeasonLookupFields,
 ) {
   const resolved = await resolveSofascoreSeasonId(tournament, season);
   if (!resolved) return null;
