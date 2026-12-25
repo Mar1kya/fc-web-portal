@@ -9,12 +9,29 @@ import {
 export const zEmail = (errorMessage?: string) =>
   z
     .string()
+    .max(MAX_EMAIL_LENGTH, { message: errorMessage })
     .trim()
     .toLowerCase()
-    .max(MAX_EMAIL_LENGTH, { message: errorMessage })
-    .regex(/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/, {
+    .regex(/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/, {
       message: errorMessage,
-    });
+    })
+    .refine(
+      (val) => {
+        const [local, domain] = val.split("@");
+        if (!local || !domain) return false;
+        if (
+          local.startsWith(".") ||
+          local.endsWith(".") ||
+          local.includes("..")
+        ) {
+          return false;
+        }
+        return domain
+          .split(".")
+          .every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+      },
+      { message: errorMessage },
+    );
 
 export const zPassword = (errorMessage?: string) =>
   z
@@ -35,10 +52,11 @@ export const zPhone = (errorMessage?: string) =>
     .string()
     .trim()
     .max(MAX_PHONE_INPUT_LENGTH, { message: errorMessage })
-    .transform((val) => val.replace(/[\s\-\(\)]/g, ""))
+    .transform((val) => val.replace(/[\s\-()]/g, ""))
     .refine((val) => /^(?:\+380\d{9}|0\d{9})$/.test(val), {
       message: errorMessage,
-    });
+    })
+    .transform((val) => (val.startsWith("0") ? `+38${val}` : val));
 
 const PRICE_STR_RE = /^\d+(?:\.\d{1,2})?$/;
 const INT_STR_RE = /^\d+$/;

@@ -22,6 +22,7 @@ import {
   deleteUploadThingFilesByUrls,
   extractUploadThingFileKey,
 } from "@/lib/uploadthing-server";
+import { signOut } from "@/auth";
 
 export type ProfileState = {
   errors?: {
@@ -33,8 +34,8 @@ export type ProfileState = {
   };
   message?: string;
   success?: boolean;
+  passwordChanged?: boolean;
 };
-
 export type LinkOrderState = {
   errors?: {
     orderId?: string[];
@@ -179,7 +180,12 @@ export async function updateProfile(
       return { success: false, message: t("userNotFound") };
     }
 
-    const dataToUpdate: { name: string; image?: string; password?: string } = {
+    const dataToUpdate: {
+      name: string;
+      image?: string;
+      password?: string;
+      sessionVersion?: { increment: number };
+    } = {
       name,
     };
 
@@ -189,6 +195,7 @@ export async function updateProfile(
       dataToUpdate.image = image;
     }
 
+    let isPasswordChanged = false;
     if (newPassword && currentPassword) {
       if (!existingUser.password) {
         return { success: false, message: t("noPasswordSetOAuth") };
@@ -206,6 +213,8 @@ export async function updateProfile(
         };
       }
       dataToUpdate.password = await bcrypt.hash(newPassword, 10);
+      dataToUpdate.sessionVersion = { increment: 1 };
+      isPasswordChanged = true;
     }
 
     const updated = await prisma.user.updateMany({
@@ -218,9 +227,24 @@ export async function updateProfile(
     }
 
     if (isImageChanged && previousImage) {
-      const orphaned = await isUploadThingAvatarOrphaned(previousImage);
-      if (orphaned) {
-        await deleteUploadThingFilesByUrls([previousImage]);
+      try {
+        const orphaned = await isUploadThingAvatarOrphaned(previousImage);
+        if (orphaned) {
+          await deleteUploadThingFilesByUrls([previousImage]);
+        }
+      } catch (cleanupError) {
+        console.error("[profile] Failed to delete old avatar:", cleanupError);
+      }
+    }
+
+    if (isPasswordChanged) {
+      try {
+        await signOut({ redirect: false });
+      } catch (signOutError) {
+        console.error(
+          "[profile] Failed to clear session cookie after password change:",
+          signOutError,
+        );
       }
     }
 
@@ -230,6 +254,7 @@ export async function updateProfile(
 
     return {
       success: true,
+      passwordChanged: isPasswordChanged,
       message: t("profileUpdated"),
     };
   } catch (error) {
@@ -256,6 +281,10 @@ export async function linkGuestOrder(
       return { success: false, message: t("unauthorized") };
     }
 
+    if (!(formData instanceof FormData)) {
+      return { success: false, message: t("invalidData") };
+    }
+
     const normalizedUserEmail = activeUser.email.trim().toLowerCase();
 
     const userKey = `link-order:user:${activeUser.id}`;
@@ -279,19 +308,6 @@ export async function linkGuestOrder(
           time: formatRetryAfter(ipLimit.retryAfterMs ?? 0, locale),
         }),
       };
-    }
-
-    if (!(formData instanceof FormData)) {
-      return {
-        success: false,
-        message: t("tooManyAttempts", {
-          time: formatRetryAfter(ipLimit.retryAfterMs ?? 0, locale),
-        }),
-      };
-    }
-
-    if (!(formData instanceof FormData)) {
-      return { success: false, message: t("invalidData") };
     }
 
     const LinkOrderSchema = createLinkOrderSchema(t);

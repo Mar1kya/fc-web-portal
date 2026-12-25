@@ -7,11 +7,30 @@ import bcrypt from "bcryptjs";
 import { UserRole } from "../generated/prisma";
 import { SignInSchema } from "./lib/schemas";
 import { DUMMY_PASSWORD_HASH } from "./lib/constants";
+import { checkRateLimit } from "./lib/rate-limit";
+
+async function linkGuestOrdersToUser(userId: string, email: string) {
+  try {
+    await prisma.order.updateMany({
+      where: {
+        email: { equals: email.trim(), mode: "insensitive" },
+        userId: null,
+        deletedAt: null,
+      },
+      data: { userId },
+    });
+  } catch (error) {
+    console.error("[auth] Failed to link guest orders:", error);
+  }
+}
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   adapter: PrismaAdapter(prisma) as any,
-  session: { strategy: "jwt" },
+  session: {
+    strategy: "jwt",
+    maxAge: 7 * 24 * 60 * 60,
+  },
   pages: {
     signIn: "/login",
     error: "/login",
@@ -22,12 +41,25 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       clientSecret: process.env.AUTH_GOOGLE_SECRET,
     }),
     Credentials({
-      async authorize(credentials) {
+      async authorize(credentials, request) {
         const parsedCredentials = SignInSchema.safeParse(credentials);
         if (!parsedCredentials.success) return null;
 
         const email = parsedCredentials.data.email.toLowerCase().trim();
         const { password } = parsedCredentials.data;
+
+        const ip =
+          request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+          request.headers.get("x-real-ip")?.trim() ||
+          "unknown";
+
+        const [emailLimit, ipLimit] = await Promise.all([
+          checkRateLimit(`auth:login:email:${email}`, 10, 15 * 60 * 1000),
+          checkRateLimit(`auth:login:ip:${ip}`, 20, 15 * 60 * 1000),
+        ]);
+        if (!emailLimit.allowed || !ipLimit.allowed) {
+          return null;
+        }
 
         const user = await prisma.user.findUnique({
           where: { email },
@@ -79,7 +111,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
     async jwt({ token, user }) {
       if (user) {
-        token.id = user.id as string;
+        if (typeof user.id === "string") {
+          token.id = user.id;
+        }
         token.role = user.role as UserRole;
       }
 
@@ -90,10 +124,19 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       try {
         const dbUser = await prisma.user.findUnique({
           where: { id: userId },
-          select: { role: true, deletedAt: true },
+          select: { role: true, deletedAt: true, sessionVersion: true },
         });
 
         if (!dbUser || dbUser.deletedAt) {
+          return null;
+        }
+
+        if (user) {
+          token.sessionVersion = dbUser.sessionVersion;
+        } else if (
+          typeof token.sessionVersion !== "number" ||
+          token.sessionVersion !== dbUser.sessionVersion
+        ) {
           return null;
         }
 
@@ -105,46 +148,19 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       }
     },
     async session({ session, token }) {
-      if (token.sub && session.user) {
-        session.user.id = token.sub;
+      const userId =
+        token.sub ?? (typeof token.id === "string" ? token.id : undefined);
+      if (userId && session.user) {
+        session.user.id = userId;
         session.user.role = token.role as UserRole;
       }
       return session;
     },
   },
   events: {
-    async createUser({ user }) {
-      if (user.email && user.id) {
-        try {
-          await prisma.order.updateMany({
-            where: {
-              email: { equals: user.email.trim(), mode: "insensitive" },
-              userId: null,
-              deletedAt: null,
-            },
-            data: {
-              userId: user.id,
-            },
-          });
-        } catch (error) {
-          console.error(error);
-        }
-      }
-    },
     async signIn({ user, account }) {
       if (account?.provider === "google" && user.email && user.id) {
-        try {
-          await prisma.order.updateMany({
-            where: {
-              email: { equals: user.email.trim(), mode: "insensitive" },
-              userId: null,
-              deletedAt: null,
-            },
-            data: { userId: user.id },
-          });
-        } catch (error) {
-          console.error(error);
-        }
+        await linkGuestOrdersToUser(user.id, user.email);
       }
     },
   },

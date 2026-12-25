@@ -14,6 +14,7 @@ import {
   INT_STR_RE,
   ISO_DATE_ONLY_RE,
   ISO_DATETIME_RE,
+  MAX_PASSWORD_LENGTH,
   MIN_NAME_LENGTH,
   MIN_PASSWORD_LENGTH,
   POSITIVE_INT_STR_RE,
@@ -56,7 +57,7 @@ function isValidCalendarDate(
 
 export const SignInSchema = z.object({
   email: zEmail(),
-  password: z.string(),
+  password: z.string().min(1).max(MAX_PASSWORD_LENGTH),
 });
 
 export const createLoginSchema = (
